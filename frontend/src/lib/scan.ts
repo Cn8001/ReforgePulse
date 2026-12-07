@@ -1,4 +1,4 @@
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { DeleteFinding, Last, Reopen, Report, Reports, Resolve, Scan } from '../../bindings/github.com/cn8001/reforgepulse/internal/app/scanservice'
 import type { Finding, ReportSummary, ScanResult } from '../../bindings/github.com/cn8001/reforgepulse/internal/domain/models'
 
@@ -10,12 +10,22 @@ export const reports = ref<ReportSummary[]>([])
 export const scanning = ref(false)
 export const scanError = ref('')
 
+// How far back a scan reads. 30 days misses a PC that was switched off for
+// weeks, so the choice is kept between runs.
+export const dayChoices = [30, 90, 180, 365] as const
+const savedDays = Number(localStorage.getItem('scan.days'))
+export const scanDays = ref<number>(dayChoices.includes(savedDays as (typeof dayChoices)[number]) ? savedDays : 30)
+watch(scanDays, (d) => localStorage.setItem('scan.days', String(d)))
+
+// The span a saved scan read; scans from before the choice existed read 30.
+export const daysOf = (r: ScanResult | null | undefined) => r?.days || 30
+
 export async function runScan() {
   if (scanning.value) return
   scanning.value = true
   scanError.value = ''
   try {
-    scan.value = await Scan()
+    scan.value = await Scan(scanDays.value)
     viewed.value = null
     await loadReports()
   } catch (e) {

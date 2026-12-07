@@ -41,7 +41,11 @@ func Scan(r domain.ScanResult) string {
 	}
 	d.line("\n## Findings\n")
 	if len(r.Findings) == 0 {
-		d.line("Nothing in the last 30 days of records needed attention.")
+		days := r.Days
+		if days == 0 {
+			days = 30 // scans saved before the window could be chosen
+		}
+		d.line("Nothing in the last %d days of records needed attention.", days)
 	}
 	for _, f := range r.Findings {
 		d.line("### %s\n", f.Title)

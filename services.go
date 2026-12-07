@@ -150,7 +150,7 @@ func newBackend(host windows.System, dataDir string, notify tasks.Notifier, hw h
 	progs := programs.New(host)
 	left := leftovers.New(leftovers.Deps{Machine: host, Startup: host, Processes: procs, Files: host})
 	scan := app.NewScanService(app.ScanDeps{
-		Hardware: host, Sensors: hw.Sensors, Devices: host, Overview: overview, Live: overview, Crashes: crashes.New(host), Startup: startupApps, Processes: procs, Runner: runner,
+		Hardware: host, Sensors: hw.Sensors, Devices: host, Overview: overview, Live: overview, Crashes: crashes.New(host), Checks: checks, Startup: startupApps, Processes: procs, Runner: runner,
 		Reports: reportStore, Resolved: resolved,
 	})
 	b := &backend{

@@ -68,6 +68,7 @@ type Action struct {
 type ScanResult struct {
 	ID       string    `json:"id"`
 	At       time.Time `json:"at"`
+	Days     int       `json:"days,omitempty"` // how far back the scan read Windows' records; 0 in scans saved before it was chosen
 	Findings []Finding `json:"findings"`
 	Suspects []Suspect `json:"suspects"` // only when there is instability to explain
 	Elevated bool      `json:"elevated"`
@@ -101,6 +102,7 @@ type ReportSummary struct {
 // in the window the scan looked at.
 type CrashEvidence struct {
 	Since          time.Time    `json:"since"`
+	Days           int          `json:"days"`           // the window Since starts, in days
 	Bugchecks      []CrashEvent `json:"bugchecks"`      // blue screens, from Windows Error Reporting
 	Restarts       []CrashEvent `json:"restarts"`       // Kernel-Power 41: restarts without a clean shutdown
 	WHEA           []CrashEvent `json:"whea"`           // hardware errors the CPU, memory or PCIe reported
@@ -135,5 +137,6 @@ type Suspect struct {
 type CrashEvent struct {
 	Time   time.Time `json:"time"`
 	ID     uint32    `json:"id"`
-	Detail string    `json:"detail"` // bugcheck code, APIC ID, driver name
+	Detail string    `json:"detail"`           // bugcheck code, APIC ID, driver name
+	Params []string  `json:"params,omitempty"` // a blue screen's four parameters as hex text, since kernel addresses do not survive a JSON number
 }
