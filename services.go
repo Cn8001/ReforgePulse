@@ -250,7 +250,7 @@ func (b *backend) services() []application.Service {
 func (b *backend) tools() []mcp.Tool {
 	return mcp.Tools(mcp.Deps{System: b.overview, Live: b.overview, Processes: b.procs, Startup: b.startup,
 		Programs: b.programs, Leftovers: b.left, Scanner: b.Scan, Power: b.CPUCap,
-		Hardware: hwInfo{b.host, b.hw.Cores}, Devices: b.host, History: b.journal})
+		Hardware: hwInfo{b.host, b.hw.Cores}, Devices: b.host, History: b.journal, Checks: b.Checks})
 }
 
 // Close releases what the backend holds open.

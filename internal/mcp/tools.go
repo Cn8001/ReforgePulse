@@ -24,6 +24,13 @@ type Deps struct {
 	Hardware  HardwareInfo
 	Devices   app.DeviceReader
 	History   app.ChangeLog
+	Checks    CheckReader
+}
+
+// CheckReader lists test results already saved; agents read them, they
+// never start a test, since a stress test can crash an unstable PC.
+type CheckReader interface {
+	Results(ctx context.Context) ([]domain.CheckResult, error)
 }
 
 type HardwareInfo interface {
@@ -100,6 +107,16 @@ func Tools(d Deps) []Tool {
 			Schema:      daysArgs,
 			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
 				return d.Scanner.Evidence(ctx, days(args))
+			},
+		},
+		{
+			Name: "list_check_results",
+			Description: "Test results already saved, newest first: the core test (coretest), the in-app memory test (ramtest), " +
+				"system files (sfc), Windows image (dism), system drive (chkdsk) and Windows Memory Diagnostic verdicts from the event log (memtest-...). " +
+				"Exit code 0 is a pass. Only the user starts tests, from the window.",
+			Schema: noArgs,
+			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
+				return d.Checks.Results(ctx)
 			},
 		},
 		{
