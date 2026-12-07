@@ -11,8 +11,8 @@ a restart. Data from 0.0.3 carries over.
 
 ### New
 
-- A memory test in Tools, Hardware: all, half or two cores fill part of
-  the free memory with patterns and read them back, and any word that
+- A memory test in Tools, Hardware: two cores (or half, or all) fill part
+  of the free memory with patterns and read them back, and any word that
   changed is listed with the bits that flipped. A wrong word is read a
   second time: still wrong counts against the memory, right again counts
   against the processor, so a hot CPU no longer passes for bad RAM. It

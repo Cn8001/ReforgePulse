@@ -67,10 +67,12 @@ async function test() {
 }
 
 // Memory test: how much of the free memory, how many passes, on how many
-// cores, then the result. Fewer cores keep a hot processor out of the result.
+// cores, then the result. Two cores is the default, as in MemTest86's
+// single-core default: every core pushes the CPU to its limit, which tests
+// the processor as much as the RAM and makes the PC hard to use meanwhile.
 const memPercent = ref(75)
 const memPasses = ref(3)
-const memCores = ref(0)
+const memCores = ref(2)
 const memConfirm = ref(false)
 const memTesting = ref(false)
 const memResult = ref<MemoryTest | null>(null)
@@ -79,7 +81,7 @@ const memCoreChoices = computed(() => {
   const half = Math.max(1, Math.floor(threads / 2))
   const choices = [{ value: 0, label: threads ? `All ${threads}` : 'All' }]
   if (threads > 4) choices.push({ value: half, label: `Half (${half})` })
-  if (threads > 2) choices.push({ value: 2, label: '2' })
+  if (threads > 2) choices.push({ value: 2, label: '2, lightest' })
   return choices
 })
 const memCoreText = computed(() => (memCores.value ? `${memCores.value} cores` : 'every core'))
