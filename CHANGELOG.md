@@ -11,11 +11,14 @@ a restart. Data from 0.0.3 carries over.
 
 ### New
 
-- A memory test in Tools, Hardware: every core fills part of the free
-  memory with patterns and reads them back, and any word that changed is
-  listed with the bits that flipped. It needs no restart, but memory
-  Windows keeps for itself stays out of reach, so MemTest86 still has the
-  last word. Results are kept in Reports, Checks, as Memory test.
+- A memory test in Tools, Hardware: all, half or two cores fill part of
+  the free memory with patterns and read them back, and any word that
+  changed is listed with the bits that flipped. A wrong word is read a
+  second time: still wrong counts against the memory, right again counts
+  against the processor, so a hot CPU no longer passes for bad RAM. It
+  needs no restart, but memory Windows keeps for itself stays out of
+  reach, so MemTest86 still has the last word. Results are kept in
+  Reports, Checks, as Memory test.
 - Scan PC can read the last 30, 90, 180 or 365 days of records, so a PC
   that was switched off for weeks still shows the crashes it had before.
   The choice is kept for the next scan.

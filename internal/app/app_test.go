@@ -813,23 +813,29 @@ func TestCoreTestSummary_NamesOnlyTheProcessorsWorthALook(t *testing.T) {
 	}
 }
 
-func TestMemoryTestSummary_FailsOnAnyWrongWord(t *testing.T) {
+func TestMemoryTestSummary_SeparatesTheMemorySideFromTheCore(t *testing.T) {
 	// Arrange
-	bad := domain.MemoryTest{Bytes: 8 << 30, TotalPhys: 64 << 30, Passes: 2, Errors: 3,
-		Patterns: []domain.MemoryPattern{{Name: "Solid zeros"}, {Name: "Random", Errors: 3}},
-		First:    []domain.MemoryError{{Offset: 0x1F40, Want: "0x0", Got: "0x8"}}}
-	good := domain.MemoryTest{Bytes: 8 << 30, TotalPhys: 64 << 30, Passes: 2}
+	stored := domain.MemoryTest{Bytes: 8 << 30, TotalPhys: 64 << 30, Cores: 32, Passes: 2, Errors: 3, Transient: 1,
+		Patterns: []domain.MemoryPattern{{Name: "Solid zeros"}, {Name: "Random", Errors: 3, Transient: 1}},
+		First:    []domain.MemoryError{{Offset: 0x1F40, Kind: "stored", Want: "0x0", Got: "0x8"}}}
+	transient := domain.MemoryTest{Bytes: 8 << 30, TotalPhys: 64 << 30, Cores: 32, Passes: 2, Transient: 2,
+		Patterns: []domain.MemoryPattern{{Name: "Random", Transient: 2}}}
+	good := domain.MemoryTest{Bytes: 8 << 30, TotalPhys: 64 << 30, Cores: 2, Passes: 2}
 
 	// Act
-	badText, badCode := memoryTestSummary(bad)
+	storedText, storedCode := memoryTestSummary(stored)
+	transientText, transientCode := memoryTestSummary(transient)
 	goodText, goodCode := memoryTestSummary(good)
 
 	// Assert
-	if badCode != 1 || !strings.Contains(badText, "3 words read back wrong") || !strings.Contains(badText, "Random: 3.") ||
-		strings.Contains(badText, "Solid zeros") || !strings.Contains(badText, "offset 0x1F40") {
-		t.Fatalf("bad run: %d\n%s", badCode, badText)
+	if storedCode != domain.MemoryStored || !strings.Contains(storedText, "3 words were still wrong") || !strings.Contains(storedText, "Random: 3 still wrong, 1 right") ||
+		strings.Contains(storedText, "Solid zeros") || !strings.Contains(storedText, "offset 0x1F40 (stored)") {
+		t.Fatalf("stored run: %d\n%s", storedCode, storedText)
 	}
-	if goodCode != 0 || !strings.Contains(goodText, "8.0 GB of 64.0 GB") || !strings.Contains(goodText, "was not tested") {
+	if transientCode != domain.MemoryTransient || !strings.Contains(transientText, "points at the processor") || strings.Contains(transientText, "still wrong on a second look") {
+		t.Fatalf("transient run: %d\n%s", transientCode, transientText)
+	}
+	if goodCode != domain.MemoryClean || !strings.Contains(goodText, "8.0 GB of 64.0 GB installed on 2 cores") || !strings.Contains(goodText, "was not tested") {
 		t.Fatalf("good run: %d\n%s", goodCode, goodText)
 	}
 }

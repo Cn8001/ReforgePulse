@@ -55,10 +55,13 @@ first start shows the terms and the licence to accept before anything else.
     from `CPUID`, so a WHEA "APIC 32" shows as LP 8, P-core 4.
   - Core test: runs deterministic SHA-256 and floating-point rounds on one
     pinned core at a time and compares results by majority vote.
-  - Memory test: every core fills up to 90% of the free memory with solid,
-    checkerboard, own-address and random patterns, reads them back, then
-    inverts the random pattern in place (moving inversions). No restart, but
-    memory Windows keeps is out of reach, so MemTest86 still has the last word.
+  - Memory test: all, half or two cores fill up to 90% of the free memory
+    with solid, checkerboard, own-address and random patterns, read them
+    back, then invert the random pattern in place (moving inversions). A
+    mismatch is read again atomically: still wrong is a stored error (RAM,
+    XMP/EXPO, memory controller), right again is a transient one (the core
+    misjudged it). No restart, but memory Windows keeps is out of reach, so
+    MemTest86 still has the last word.
   - Sensors: NVIDIA through `nvml.dll`; CPU temperatures and voltages from
     HWiNFO's shared memory (`HWiNFO_SENS_SM2`) when HWiNFO runs with Shared
     Memory Support. There is no driver of its own, so without HWiNFO the CPU

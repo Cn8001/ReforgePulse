@@ -1,8 +1,13 @@
 // Package memtest checks the memory Windows can give it without a restart.
-// Every pattern is written from all cores at once, so the memory controller
+// Every pattern is written from many cores at once, so the memory controller
 // is as busy as a heavy build makes it, then read back: a word that changed
 // is an error. Memory Windows keeps for itself stays out of reach, which is
 // why MemTest86 from USB still has the last word.
+//
+// A wrong word is read and computed a second time at once. The first read
+// brought its cache line in, so the second comes from that copy: still wrong
+// means the memory side delivered a bad value, right means the core misjudged
+// it. That split keeps a faulty processor from passing for faulty RAM.
 package memtest
 
 import (
@@ -35,15 +40,21 @@ const (
 
 type Engine struct {
 	d         Deps
-	workers   int
+	cpus      int
 	headroom  uint64
 	now       func() time.Time
-	afterFill func(mem []uint64) // lets a test break a word between writing and reading
+	afterFill func(mem []uint64)     // lets a test break a word between writing and reading
+	load      func(p *uint64) uint64 // the second look at a wrong word
 }
 
+// New takes the second look with an atomic load, so the compiler reads the
+// word again instead of reusing the value it already has.
 func New(d Deps) *Engine {
-	return &Engine{d: d, workers: runtime.NumCPU(), headroom: headroom, now: time.Now}
+	return &Engine{d: d, cpus: runtime.NumCPU(), headroom: headroom, now: time.Now, load: atomic.LoadUint64}
 }
+
+// counts are one pattern's wrong words, by what the second look found.
+type counts struct{ stored, transient int }
 
 // pattern is one way of filling memory. word must depend only on the index
 // and the pass's seed, so every core can write and check its own part.
@@ -74,13 +85,21 @@ var patterns = []pattern{
 // same sweep, the moving-inversions step of classic memory testers.
 var inverted = pattern{name: "Random, inverted", word: func(i, seed uint64) uint64 { return ^mix(i + seed) }}
 
-// RunMemory tests percent of the free memory, passes times over.
-func (e *Engine) RunMemory(ctx context.Context, percent, passes int, report func(float64, string)) (domain.MemoryTest, error) {
+// RunMemory tests percent of the free memory, passes times over, from cores
+// cores at once; 0 means every core. Fewer cores keep the processor cool
+// and below its highest boost, so a fault it shows is more likely the RAM's.
+func (e *Engine) RunMemory(ctx context.Context, percent, passes, cores int, report func(float64, string)) (domain.MemoryTest, error) {
 	if percent < 10 || percent > 90 {
 		return domain.MemoryTest{}, fmt.Errorf("%d%% of free memory is outside 10 to 90", percent)
 	}
 	if passes < 1 || passes > 20 {
 		return domain.MemoryTest{}, fmt.Errorf("%d passes is outside 1 to 20", passes)
+	}
+	if cores < 0 {
+		return domain.MemoryTest{}, fmt.Errorf("%d cores is not a core count", cores)
+	}
+	if cores == 0 || cores > e.cpus {
+		cores = e.cpus
 	}
 	total, free, err := e.d.Memory(ctx)
 	if err != nil {
@@ -95,11 +114,11 @@ func (e *Engine) RunMemory(ctx context.Context, percent, passes int, report func
 		return domain.MemoryTest{}, fmt.Errorf("only %d MB of memory is free, too little to test", free>>20)
 	}
 
-	t := domain.MemoryTest{Bytes: size, TotalPhys: total, FreePhys: free}
+	t := domain.MemoryTest{Bytes: size, TotalPhys: total, FreePhys: free, Cores: cores}
 	start := e.now()
 	mem := make([]uint64, size/8)
 	defer debug.FreeOSMemory() // hand the memory back at once, not at the next collection
-	counts := make([]int, len(patterns)+1)
+	found := make([]counts, len(patterns)+1)
 	steps := float64(passes * (len(patterns) + 1))
 	step := 0
 	for pass := 1; pass <= passes; pass++ {
@@ -107,7 +126,7 @@ func (e *Engine) RunMemory(ctx context.Context, percent, passes int, report func
 		for pi, p := range patterns {
 			report(float64(step)/steps, fmt.Sprintf("pass %d of %d, %s", pass, passes, p.name))
 			step++
-			e.sweep(ctx, mem, func(i uint64) { mem[i] = p.word(i, seed) })
+			e.sweep(ctx, cores, mem, func(i uint64) { mem[i] = p.word(i, seed) })
 			if e.afterFill != nil {
 				e.afterFill(mem)
 			}
@@ -115,27 +134,30 @@ func (e *Engine) RunMemory(ctx context.Context, percent, passes int, report func
 			if p.invert {
 				flip = inverted.word
 			}
-			counts[pi] += e.check(ctx, mem, p, seed, flip, pass, &t)
+			found[pi].add(e.check(ctx, cores, mem, p, seed, flip, pass, &t))
 			if err := ctx.Err(); err != nil {
-				return e.finish(t, counts, start), err
+				return e.finish(t, found, start), err
 			}
 		}
 		report(float64(step)/steps, fmt.Sprintf("pass %d of %d, %s", pass, passes, inverted.name))
 		step++
-		counts[len(patterns)] += e.check(ctx, mem, inverted, seed, nil, pass, &t)
+		found[len(patterns)].add(e.check(ctx, cores, mem, inverted, seed, nil, pass, &t))
 		if err := ctx.Err(); err != nil {
-			return e.finish(t, counts, start), err
+			return e.finish(t, found, start), err
 		}
 		t.Passes = pass
 	}
-	return e.finish(t, counts, start), nil
+	return e.finish(t, found, start), nil
 }
 
-func (e *Engine) finish(t domain.MemoryTest, counts []int, start time.Time) domain.MemoryTest {
+func (c *counts) add(o counts) { c.stored += o.stored; c.transient += o.transient }
+
+func (e *Engine) finish(t domain.MemoryTest, found []counts, start time.Time) domain.MemoryTest {
 	t.Seconds = int(e.now().Sub(start).Seconds())
 	for i, p := range append(append([]pattern(nil), patterns...), inverted) {
-		t.Patterns = append(t.Patterns, domain.MemoryPattern{Name: p.name, Errors: counts[i]})
-		t.Errors += counts[i]
+		t.Patterns = append(t.Patterns, domain.MemoryPattern{Name: p.name, Errors: found[i].stored, Transient: found[i].transient})
+		t.Errors += found[i].stored
+		t.Transient += found[i].transient
 	}
 	sort.Slice(t.First, func(i, j int) bool {
 		a, b := t.First[i], t.First[j]
@@ -148,20 +170,27 @@ func (e *Engine) finish(t domain.MemoryTest, counts []int, start time.Time) doma
 }
 
 // check reads every word back against the pattern and, when then is set,
-// writes then's word in the same sweep. It returns how many words were wrong.
-func (e *Engine) check(ctx context.Context, mem []uint64, p pattern, seed uint64, then func(uint64, uint64) uint64,
-	pass int, t *domain.MemoryTest) int {
+// writes then's word in the same sweep. A wrong word gets a second look,
+// read and computed again, before then overwrites it.
+func (e *Engine) check(ctx context.Context, cores int, mem []uint64, p pattern, seed uint64, then func(uint64, uint64) uint64,
+	pass int, t *domain.MemoryTest) counts {
 	var mu sync.Mutex
-	var n int
-	e.sweepChunks(ctx, len(mem), func(lo, hi int) {
-		var bad int
+	var total counts
+	e.sweepChunks(ctx, cores, len(mem), func(lo, hi int) {
+		var bad counts
 		var shown []domain.MemoryError
 		for i := lo; i < hi; i++ {
 			want, got := p.word(uint64(i), seed), mem[i]
 			if got != want {
-				bad++
+				kind := "stored"
+				if e.load(&mem[i]) == p.word(uint64(i), seed) {
+					kind = "transient"
+					bad.transient++
+				} else {
+					bad.stored++
+				}
 				if len(shown) < maxShown {
-					shown = append(shown, domain.MemoryError{Pattern: p.name, Pass: pass, Offset: uint64(i) * 8,
+					shown = append(shown, domain.MemoryError{Pattern: p.name, Pass: pass, Kind: kind, Offset: uint64(i) * 8,
 						Want: fmt.Sprintf("0x%016X", want), Got: fmt.Sprintf("0x%016X", got), Bits: fmt.Sprintf("0x%016X", want^got)})
 				}
 			}
@@ -169,21 +198,21 @@ func (e *Engine) check(ctx context.Context, mem []uint64, p pattern, seed uint64
 				mem[i] = then(uint64(i), seed)
 			}
 		}
-		if bad == 0 {
+		if bad.stored+bad.transient == 0 {
 			return
 		}
 		mu.Lock()
-		n += bad
+		total.add(bad)
 		if len(t.First) < maxShown*4 { // enough to sort the earliest out of, bounded however bad the RAM is
 			t.First = append(t.First, shown...)
 		}
 		mu.Unlock()
 	})
-	return n
+	return total
 }
 
-func (e *Engine) sweep(ctx context.Context, mem []uint64, set func(i uint64)) {
-	e.sweepChunks(ctx, len(mem), func(lo, hi int) {
+func (e *Engine) sweep(ctx context.Context, cores int, mem []uint64, set func(i uint64)) {
+	e.sweepChunks(ctx, cores, len(mem), func(lo, hi int) {
 		for i := lo; i < hi; i++ {
 			set(uint64(i))
 		}
@@ -192,10 +221,10 @@ func (e *Engine) sweep(ctx context.Context, mem []uint64, set func(i uint64)) {
 
 // sweepChunks hands chunks to every core until the memory is covered or the
 // test is cancelled.
-func (e *Engine) sweepChunks(ctx context.Context, words int, do func(lo, hi int)) {
+func (e *Engine) sweepChunks(ctx context.Context, cores, words int, do func(lo, hi int)) {
 	var next atomic.Int64
 	var wg sync.WaitGroup
-	for range max(1, e.workers) {
+	for range max(1, cores) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()

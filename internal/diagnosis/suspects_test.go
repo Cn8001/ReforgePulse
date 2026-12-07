@@ -198,6 +198,27 @@ func TestSuspects_SavedTestsAreDecisive(t *testing.T) {
 	}
 }
 
+func TestSuspects_MisjudgedMemoryWordsPointAtTheProcessor(t *testing.T) {
+	// Arrange
+	in := Input{
+		Crashes: domain.CrashEvidence{Restarts: []domain.CrashEvent{{}}},
+		Checks: []domain.CheckResult{
+			{Name: "ramtest", At: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC), ExitCode: domain.MemoryTransient},
+		},
+	}
+
+	// Act
+	got := Suspects(in)
+
+	// Assert
+	if mem := suspect(got, "memory"); mem.Verdict == strong || !strings.Contains(strings.Join(mem.Against, " "), "right on a second look") {
+		t.Fatalf("memory = %+v, values right on a second look are not the RAM's fault", mem)
+	}
+	if cpu := suspect(got, "cpu"); cpu.Verdict != strong || !strings.Contains(strings.Join(cpu.For, " "), "a core misjudged") {
+		t.Fatalf("cpu = %+v", cpu)
+	}
+}
+
 func TestSuspects_HotSensorIsEvidence(t *testing.T) {
 	// Arrange
 	in := Input{

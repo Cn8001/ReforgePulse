@@ -89,6 +89,10 @@ func cpuSuspect(in Input, codes map[string]int, p stopPattern) domain.Suspect {
 			s.Against = append(s.Against, "the core test passed (a short run misses faults that need heat or hours)")
 		}
 	}
+	if t, ok := latestCheck(in.Checks, "ramtest"); ok && t.ExitCode == domain.MemoryTransient {
+		tested = true
+		s.For = append(s.For, "the memory test saw values a core misjudged: wrong at first, right on a second look")
+	}
 	if mca == 0 && hw == 0 {
 		s.Against = append(s.Against, "no processor machine-check errors, though a degraded core often logs none")
 	}
@@ -110,10 +114,13 @@ func memorySuspect(in Input, codes map[string]int, p stopPattern) domain.Suspect
 	}
 	ramBad := false
 	if t, ok := latestCheck(in.Checks, "ramtest"); ok {
-		ramBad = t.ExitCode != 0
-		if ramBad {
-			s.For = append(s.For, "the memory test found words that read back wrong")
-		} else {
+		switch t.ExitCode {
+		case domain.MemoryStored:
+			ramBad = true
+			s.For = append(s.For, "the memory test found words still wrong on a second look: the memory side delivered bad values")
+		case domain.MemoryTransient:
+			s.Against = append(s.Against, "the memory test's wrong words were right on a second look, which points at the processor rather than the RAM")
+		default:
 			s.Against = append(s.Against, "the memory test passed on the memory it could reach")
 		}
 	}

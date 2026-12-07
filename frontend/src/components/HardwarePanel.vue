@@ -66,19 +66,31 @@ async function test() {
   }
 }
 
-// Memory test: how much of the free memory, how many passes, then the result.
+// Memory test: how much of the free memory, how many passes, on how many
+// cores, then the result. Fewer cores keep a hot processor out of the result.
 const memPercent = ref(75)
 const memPasses = ref(3)
+const memCores = ref(0)
 const memConfirm = ref(false)
 const memTesting = ref(false)
 const memResult = ref<MemoryTest | null>(null)
+const memCoreChoices = computed(() => {
+  const threads = facts.value?.CPU.Threads ?? 0
+  const half = Math.max(1, Math.floor(threads / 2))
+  const choices = [{ value: 0, label: threads ? `All ${threads}` : 'All' }]
+  if (threads > 4) choices.push({ value: half, label: `Half (${half})` })
+  if (threads > 2) choices.push({ value: 2, label: '2' })
+  return choices
+})
+const memCoreText = computed(() => (memCores.value ? `${memCores.value} cores` : 'every core'))
+const memFaults = computed(() => (memResult.value ? memResult.value.errors + memResult.value.transient : 0))
 
 async function testMemory() {
   memConfirm.value = false
   memTesting.value = true
   memResult.value = null
   try {
-    memResult.value = await TestMemory(memPercent.value, memPasses.value)
+    memResult.value = await TestMemory(memPercent.value, memPasses.value, memCores.value)
   } catch (e) {
     error.value = String(e)
   } finally {
@@ -141,8 +153,12 @@ const loadTone = (l?: CoreLoad) => (!l ? 'var(--hover)' : l.load > 85 ? 'var(--b
       <footer class="flex flex-wrap items-center gap-3 border-t border-line px-4 py-3">
         <div class="min-w-0 flex-1">
           <p>Memory test</p>
-          <p class="text-xs text-muted">Every core writes patterns into free memory at once and reads them back. No restart, but memory Windows keeps for itself is not reached; MemTest86 from USB covers that.</p>
+          <p class="text-xs text-muted">The chosen cores write patterns into free memory and read them back. A wrong word is read a second time: still wrong points at the memory, right again points at the processor. Fewer cores keep the processor cooler. Memory Windows keeps for itself is not reached; MemTest86 from USB covers that.</p>
         </div>
+        <label class="flex items-center gap-2 text-muted">Cores
+          <select v-model.number="memCores" class="field" :disabled="memTesting">
+            <option v-for="c in memCoreChoices" :key="c.value" :value="c.value">{{ c.label }}</option>
+          </select></label>
         <label class="flex items-center gap-2 text-muted">Free memory
           <select v-model.number="memPercent" class="field" :disabled="memTesting">
             <option :value="25">25%</option><option :value="50">50%</option><option :value="75">75%</option><option :value="90">90%</option>
@@ -153,16 +169,15 @@ const loadTone = (l?: CoreLoad) => (!l ? 'var(--hover)' : l.load > 85 ? 'var(--b
       </footer>
       <div v-if="memResult" class="border-t border-line px-4 py-3">
         <p class="mb-2 text-xs text-muted">Saved under Reports, Checks, as Memory test. The next scan weighs it.</p>
-        <p :class="memResult.errors ? 'text-bad' : ''">
-          <template v-if="memResult.errors">{{ memResult.errors }} words read back wrong. Faulty memory, an unstable XMP/EXPO profile or the processor's memory controller can cause this.</template>
-          <template v-else>Every word read back as written.</template>
-          Tested {{ formatBytes(memResult.bytes) }} of {{ formatBytes(memResult.totalPhys) }}, {{ memResult.passes }} passes in {{ memResult.seconds }} seconds.
-        </p>
-        <table v-if="memResult.errors" class="mt-2 w-full text-[14px] tabular-nums">
-          <tr class="text-muted"><th class="py-1 text-left font-medium">Pattern</th><th class="text-left font-medium">Pass</th><th class="text-left font-medium">Offset</th>
+        <p v-if="memResult.errors" class="text-bad">{{ memResult.errors }} words were still wrong on a second look. Faulty memory, an unstable XMP/EXPO profile or the processor's memory controller delivered bad values.</p>
+        <p v-if="memResult.transient" class="text-bad">{{ memResult.transient }} words were wrong at first and right on a second look. The memory held them correctly, so a core misjudged them, which points at the processor.</p>
+        <p v-if="!memFaults">Every word read back as written.</p>
+        <p class="text-muted">Tested {{ formatBytes(memResult.bytes) }} of {{ formatBytes(memResult.totalPhys) }} on {{ memResult.cores }} cores, {{ memResult.passes }} passes in {{ memResult.seconds }} seconds.</p>
+        <table v-if="memFaults" class="mt-2 w-full text-[14px] tabular-nums">
+          <tr class="text-muted"><th class="py-1 text-left font-medium">Pattern</th><th class="text-left font-medium">Pass</th><th class="text-left font-medium">Second look</th><th class="text-left font-medium">Offset</th>
             <th class="text-left font-medium">Wrote</th><th class="text-left font-medium">Read</th><th class="text-left font-medium">Changed bits</th></tr>
           <tr v-for="(f, i) in memResult.first ?? []" :key="i" class="border-t border-line/60">
-            <td class="py-1">{{ f.pattern }}</td><td>{{ f.pass }}</td><td class="font-mono text-xs">0x{{ f.offset.toString(16).toUpperCase() }}</td>
+            <td class="py-1">{{ f.pattern }}</td><td>{{ f.pass }}</td><td>{{ f.kind === 'transient' ? 'Right' : 'Still wrong' }}</td><td class="font-mono text-xs">0x{{ f.offset.toString(16).toUpperCase() }}</td>
             <td class="font-mono text-xs">{{ f.want }}</td><td class="font-mono text-xs">{{ f.got }}</td><td class="font-mono text-xs text-bad">{{ f.bits }}</td>
           </tr>
         </table>
@@ -229,9 +244,10 @@ const loadTone = (l?: CoreLoad) => (!l ? 'var(--hover)' : l.load > 85 ? 'var(--b
       On an unstable PC this can freeze it or cause a blue screen, so save your work first. You can cancel from the status bar.
     </ConfirmDialog>
 
-    <ConfirmDialog :open="memConfirm" :title="`Test ${memPercent}% of the free memory, ${memPasses} passes?`" confirm="Run memory test" danger
+    <ConfirmDialog :open="memConfirm" :title="`Test ${memPercent}% of the free memory on ${memCoreText}, ${memPasses} passes?`" confirm="Run memory test" danger
                    warning="Other programs get little memory while it runs, and an unstable PC may freeze or restart. Save your work first." @yes="testMemory" @no="memConfirm = false">
-      Every core fills the memory with patterns and reads them back, which loads the memory controller as hard as a large build does.
+      The chosen cores fill the memory with patterns and read them back, which loads the memory controller as hard as a large build does.
+      On every core the processor also gets hot; with fewer cores the test leans on the memory alone.
       Close what you can for a cleaner result. A clean run makes a RAM fault less likely but does not rule it out. You can cancel from the status bar.
     </ConfirmDialog>
   </div>

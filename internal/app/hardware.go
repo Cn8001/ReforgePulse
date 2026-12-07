@@ -24,7 +24,7 @@ type CoreTester interface {
 }
 
 type MemTester interface {
-	RunMemory(ctx context.Context, percent, passes int, report func(float64, string)) (domain.MemoryTest, error)
+	RunMemory(ctx context.Context, percent, passes, cores int, report func(float64, string)) (domain.MemoryTest, error)
 }
 
 // HardwareDeps are the hardware service's dependencies.
@@ -97,14 +97,15 @@ func (s *HardwareService) TestCores(ctx context.Context, cpus []int, seconds int
 	return t, nil
 }
 
-// TestMemory fills percent of the free memory with patterns from every core
-// and reads them back, passes times. Like the core test it can crash an
-// unstable PC, which the window says before it starts.
-func (s *HardwareService) TestMemory(ctx context.Context, percent, passes int) (domain.MemoryTest, error) {
+// TestMemory fills percent of the free memory with patterns from cores
+// cores at once (0 for every core) and reads them back, passes times. Like
+// the core test it can crash an unstable PC, which the window says before
+// it starts.
+func (s *HardwareService) TestMemory(ctx context.Context, percent, passes, cores int) (domain.MemoryTest, error) {
 	var t domain.MemoryTest
 	err := s.d.Runner.Do(ctx, "Testing memory", func(ctx context.Context, report tasks.Report) error {
 		var err error
-		t, err = s.d.Memory.RunMemory(ctx, percent, passes, report)
+		t, err = s.d.Memory.RunMemory(ctx, percent, passes, cores, report)
 		return err
 	})
 	if err != nil {
@@ -117,26 +118,33 @@ func (s *HardwareService) TestMemory(ctx context.Context, percent, passes int) (
 	return t, nil
 }
 
-// memoryTestSummary is the verdict kept for Reports. Exit code 1 means a
-// word read back wrong.
+// memoryTestSummary is the verdict kept for Reports, with the exit code the
+// scan weighs.
 func memoryTestSummary(t domain.MemoryTest) (string, int) {
-	lines := []string{fmt.Sprintf("Tested %.1f GB of %.1f GB installed, %d passes in %d seconds.",
-		float64(t.Bytes)/(1<<30), float64(t.TotalPhys)/(1<<30), t.Passes, t.Seconds)}
-	if t.Errors == 0 {
+	lines := []string{fmt.Sprintf("Tested %.1f GB of %.1f GB installed on %d cores, %d passes in %d seconds.",
+		float64(t.Bytes)/(1<<30), float64(t.TotalPhys)/(1<<30), t.Cores, t.Passes, t.Seconds)}
+	if t.Errors+t.Transient == 0 {
 		lines = append(lines, "Every word read back as written. Memory Windows keeps for itself was not tested.")
-		return strings.Join(lines, "\n"), 0
+		return strings.Join(lines, "\n"), domain.MemoryClean
 	}
-	lines = append(lines, fmt.Sprintf("%d words read back wrong.", t.Errors))
+	code := domain.MemoryTransient
+	if t.Errors > 0 {
+		code = domain.MemoryStored
+		lines = append(lines, fmt.Sprintf("%d words were still wrong on a second look: the memory side (RAM, XMP/EXPO or the memory controller) delivered bad values.", t.Errors))
+	}
+	if t.Transient > 0 {
+		lines = append(lines, fmt.Sprintf("%d words were wrong at first and right on a second look: a core misjudged them, which points at the processor.", t.Transient))
+	}
 	for _, p := range t.Patterns {
-		if p.Errors > 0 {
-			lines = append(lines, fmt.Sprintf("%s: %d.", p.Name, p.Errors))
+		if p.Errors+p.Transient > 0 {
+			lines = append(lines, fmt.Sprintf("%s: %d still wrong, %d right on a second look.", p.Name, p.Errors, p.Transient))
 		}
 	}
 	if len(t.First) > 0 {
 		f := t.First[0]
-		lines = append(lines, fmt.Sprintf("First at offset 0x%X: wrote %s, read %s.", f.Offset, f.Want, f.Got))
+		lines = append(lines, fmt.Sprintf("First at offset 0x%X (%s): wrote %s, read %s.", f.Offset, f.Kind, f.Want, f.Got))
 	}
-	return strings.Join(lines, "\n"), 1
+	return strings.Join(lines, "\n"), code
 }
 
 // coreTestSummary is the verdict kept for Reports: what ran, and only the

@@ -113,7 +113,9 @@ func Tools(d Deps) []Tool {
 			Name: "list_check_results",
 			Description: "Test results already saved, newest first: the core test (coretest), the in-app memory test (ramtest), " +
 				"system files (sfc), Windows image (dism), system drive (chkdsk) and Windows Memory Diagnostic verdicts from the event log (memtest-...). " +
-				"Exit code 0 is a pass. Only the user starts tests, from the window.",
+				"Exit code 0 is a pass. For ramtest, 1 means words were still wrong on a second look (RAM, XMP/EXPO or memory controller) " +
+				"and 2 means words were wrong only on the first look (a core misjudged them, which points at the CPU). " +
+				"Only the user starts tests, from the window.",
 			Schema: noArgs,
 			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
 				return d.Checks.Results(ctx)
