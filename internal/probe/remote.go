@@ -24,6 +24,9 @@ type Local struct {
 	Tester interface {
 		Run(ctx context.Context, cpus []int, perCore time.Duration, report func(float64, string)) (domain.CoreTest, error)
 	}
+	Memory interface {
+		RunMemory(ctx context.Context, percent, passes int, report func(float64, string)) (domain.MemoryTest, error)
+	}
 	Icons interface {
 		IconPNG(path string) ([]byte, error)
 	}
@@ -35,6 +38,11 @@ const maxIconBatch = 64
 type testArgs struct {
 	CPUs    []int         `json:"cpus"`
 	PerCore time.Duration `json:"perCore"`
+}
+
+type memArgs struct {
+	Percent int `json:"percent"`
+	Passes  int `json:"passes"`
 }
 
 // Handlers serves l to the window.
@@ -74,6 +82,15 @@ func Handlers(l Local) map[string]Handler {
 				return nil, err
 			}
 			return l.Tester.Run(ctx, a.CPUs, a.PerCore, report)
+		},
+		// memtest runs here so that memory bad enough to crash the test, or
+		// an allocation Windows cannot back, ends this child and not the window.
+		"memtest": func(ctx context.Context, raw json.RawMessage, report func(float64, string)) (any, error) {
+			var a memArgs
+			if err := json.Unmarshal(raw, &a); err != nil {
+				return nil, err
+			}
+			return l.Memory.RunMemory(ctx, a.Percent, a.Passes, report)
 		},
 	}
 }
@@ -117,5 +134,11 @@ func (r Remote) Icons(ctx context.Context, paths []string) (map[string]string, e
 func (r Remote) Run(ctx context.Context, cpus []int, perCore time.Duration, report func(float64, string)) (domain.CoreTest, error) {
 	var out domain.CoreTest
 	err := r.c.Call(ctx, "coretest", testArgs{CPUs: cpus, PerCore: perCore}, &out, report)
+	return out, err
+}
+
+func (r Remote) RunMemory(ctx context.Context, percent, passes int, report func(float64, string)) (domain.MemoryTest, error) {
+	var out domain.MemoryTest
+	err := r.c.Call(ctx, "memtest", memArgs{Percent: percent, Passes: passes}, &out, report)
 	return out, err
 }

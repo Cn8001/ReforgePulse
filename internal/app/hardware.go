@@ -23,12 +23,17 @@ type CoreTester interface {
 	Run(ctx context.Context, cpus []int, perCore time.Duration, report func(float64, string)) (domain.CoreTest, error)
 }
 
+type MemTester interface {
+	RunMemory(ctx context.Context, percent, passes int, report func(float64, string)) (domain.MemoryTest, error)
+}
+
 // HardwareDeps are the hardware service's dependencies.
 type HardwareDeps struct {
 	Facts  HardwareReader
 	Cores  CoreLister
 	Loads  CoreLoads
 	Tester CoreTester
+	Memory MemTester
 	Runner TaskRunner
 	Saved  CheckStore // core tests are kept with Windows' health checks
 	Now    func() time.Time
@@ -90,6 +95,48 @@ func (s *HardwareService) TestCores(ctx context.Context, cpus []int, seconds int
 		return t, fmt.Errorf("save core test: %w", err)
 	}
 	return t, nil
+}
+
+// TestMemory fills percent of the free memory with patterns from every core
+// and reads them back, passes times. Like the core test it can crash an
+// unstable PC, which the window says before it starts.
+func (s *HardwareService) TestMemory(ctx context.Context, percent, passes int) (domain.MemoryTest, error) {
+	var t domain.MemoryTest
+	err := s.d.Runner.Do(ctx, "Testing memory", func(ctx context.Context, report tasks.Report) error {
+		var err error
+		t, err = s.d.Memory.RunMemory(ctx, percent, passes, report)
+		return err
+	})
+	if err != nil {
+		return t, fmt.Errorf("memory test: %w", err)
+	}
+	summary, code := memoryTestSummary(t)
+	if _, err := s.d.Saved.Save(ctx, domain.CheckResult{Name: "ramtest", At: s.d.Now(), ExitCode: code, Summary: summary}); err != nil {
+		return t, fmt.Errorf("save memory test: %w", err)
+	}
+	return t, nil
+}
+
+// memoryTestSummary is the verdict kept for Reports. Exit code 1 means a
+// word read back wrong.
+func memoryTestSummary(t domain.MemoryTest) (string, int) {
+	lines := []string{fmt.Sprintf("Tested %.1f GB of %.1f GB installed, %d passes in %d seconds.",
+		float64(t.Bytes)/(1<<30), float64(t.TotalPhys)/(1<<30), t.Passes, t.Seconds)}
+	if t.Errors == 0 {
+		lines = append(lines, "Every word read back as written. Memory Windows keeps for itself was not tested.")
+		return strings.Join(lines, "\n"), 0
+	}
+	lines = append(lines, fmt.Sprintf("%d words read back wrong.", t.Errors))
+	for _, p := range t.Patterns {
+		if p.Errors > 0 {
+			lines = append(lines, fmt.Sprintf("%s: %d.", p.Name, p.Errors))
+		}
+	}
+	if len(t.First) > 0 {
+		f := t.First[0]
+		lines = append(lines, fmt.Sprintf("First at offset 0x%X: wrote %s, read %s.", f.Offset, f.Want, f.Got))
+	}
+	return strings.Join(lines, "\n"), 1
 }
 
 // coreTestSummary is the verdict kept for Reports: what ran, and only the

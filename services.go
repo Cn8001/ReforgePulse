@@ -34,6 +34,7 @@ import (
 	"github.com/cn8001/reforgepulse/internal/inspect/system"
 	"github.com/cn8001/reforgepulse/internal/journal"
 	"github.com/cn8001/reforgepulse/internal/mcp"
+	"github.com/cn8001/reforgepulse/internal/memtest"
 	"github.com/cn8001/reforgepulse/internal/platform/windows"
 	"github.com/cn8001/reforgepulse/internal/probe"
 	"github.com/cn8001/reforgepulse/internal/recorder"
@@ -171,7 +172,7 @@ func newBackend(host windows.System, dataDir string, notify tasks.Notifier, hw h
 			Dir: host.DumpDir(), Symbols: filepath.Join(dataDir, "symbols"), Debugger: host, Names: diagnosis.BugcheckNames,
 		}), runner, analyses),
 		HW: app.NewHardwareService(app.HardwareDeps{
-			Facts: host, Cores: hw.Cores, Loads: hw.Loads, Tester: hw.Tester, Runner: runner, Saved: checks, Now: time.Now,
+			Facts: host, Cores: hw.Cores, Loads: hw.Loads, Tester: hw.Tester, Memory: hw.Memory, Runner: runner, Saved: checks, Now: time.Now,
 		}),
 		Old: app.NewOldFilesService(app.LeftoverDeps{
 			What:   "old downloads",
@@ -284,6 +285,7 @@ type hardwareReads struct {
 	Loads   app.CoreLoads
 	Sensors app.SensorReader
 	Tester  app.CoreTester
+	Memory  app.MemTester
 	Icons   app.IconSource
 	Close   func()
 }
@@ -313,6 +315,7 @@ func localHardware(host windows.System) hardwareReads {
 	return hardwareReads{
 		Cores: coreMap, Loads: cpus, Sensors: sensors, Icons: localIcons{host},
 		Tester: coretest.New(coretest.Deps{CPUs: cpus, WHEA: coreMap.WHEAByAPIC}),
+		Memory: memtest.New(memtest.Deps{Memory: host.Memory}),
 		Close:  func() { cpus.Close(); sensors.Close() },
 	}
 }
@@ -324,5 +327,5 @@ func probeHardware(exe string, logw io.Writer, logger *slog.Logger) hardwareRead
 		logger.Warn("hardware probe ended", "error", err)
 	})
 	r := probe.NewRemote(c)
-	return hardwareReads{Cores: r, Loads: r, Sensors: r, Tester: r, Icons: r, Close: c.Close}
+	return hardwareReads{Cores: r, Loads: r, Sensors: r, Tester: r, Memory: r, Icons: r, Close: c.Close}
 }

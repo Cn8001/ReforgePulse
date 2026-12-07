@@ -134,6 +134,32 @@ func (fakeLocal) Run(_ context.Context, cpus []int, _ time.Duration, report func
 	return domain.CoreTest{}, nil
 }
 
+func (fakeLocal) RunMemory(_ context.Context, percent, passes int, report func(float64, string)) (domain.MemoryTest, error) {
+	report(0.5, "pass 1 of 1, Random")
+	return domain.MemoryTest{Bytes: uint64(percent) << 20, Passes: passes, Errors: 1,
+		First: []domain.MemoryError{{Offset: 8000, Bits: "0x0000000000000008"}}}, nil
+}
+
+func TestRemote_MemoryTestRunsInTheChild(t *testing.T) {
+	// Arrange
+	var starts atomic.Int32
+	l := fakeLocal{}
+	c := NewClient(pipeStart(Handlers(Local{Cores: l, Loads: l, Sensors: l, Tester: l, Memory: l, Icons: l}), &starts), nil)
+	defer c.Close()
+	var progress []string
+
+	// Act
+	got, err := NewRemote(c).RunMemory(context.Background(), 50, 2, func(_ float64, s string) { progress = append(progress, s) })
+
+	// Assert
+	if err != nil || got.Bytes != 50<<20 || got.Passes != 2 || got.First[0].Bits != "0x0000000000000008" {
+		t.Fatalf("result = %+v, %v", got, err)
+	}
+	if len(progress) == 0 {
+		t.Fatal("progress did not come back from the child")
+	}
+}
+
 func TestRemote_CoresComeBackThroughTheChild(t *testing.T) {
 	// Arrange
 	var starts atomic.Int32

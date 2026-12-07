@@ -813,6 +813,27 @@ func TestCoreTestSummary_NamesOnlyTheProcessorsWorthALook(t *testing.T) {
 	}
 }
 
+func TestMemoryTestSummary_FailsOnAnyWrongWord(t *testing.T) {
+	// Arrange
+	bad := domain.MemoryTest{Bytes: 8 << 30, TotalPhys: 64 << 30, Passes: 2, Errors: 3,
+		Patterns: []domain.MemoryPattern{{Name: "Solid zeros"}, {Name: "Random", Errors: 3}},
+		First:    []domain.MemoryError{{Offset: 0x1F40, Want: "0x0", Got: "0x8"}}}
+	good := domain.MemoryTest{Bytes: 8 << 30, TotalPhys: 64 << 30, Passes: 2}
+
+	// Act
+	badText, badCode := memoryTestSummary(bad)
+	goodText, goodCode := memoryTestSummary(good)
+
+	// Assert
+	if badCode != 1 || !strings.Contains(badText, "3 words read back wrong") || !strings.Contains(badText, "Random: 3.") ||
+		strings.Contains(badText, "Solid zeros") || !strings.Contains(badText, "offset 0x1F40") {
+		t.Fatalf("bad run: %d\n%s", badCode, badText)
+	}
+	if goodCode != 0 || !strings.Contains(goodText, "8.0 GB of 64.0 GB") || !strings.Contains(goodText, "was not tested") {
+		t.Fatalf("good run: %d\n%s", goodCode, goodText)
+	}
+}
+
 type fakeConn struct{}
 
 func (fakeConn) Connect(context.Context, string) (string, error) { return "", nil }

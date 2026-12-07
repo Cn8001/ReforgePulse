@@ -36,6 +36,7 @@ func NewExportService(d ExportDeps) *ExportService { return &ExportService{d: d}
 
 var checkNames = map[string]string{
 	"sfc": "System files", "dism": "Windows image", "chkdsk": "System drive", "memtest": "Memory", "coretest": "Processor cores",
+	"ramtest": "Memory test",
 }
 
 func (s *ExportService) Scan(ctx context.Context, id, path string) error {
