@@ -3,6 +3,45 @@
 Versions follow [semantic versioning](https://semver.org). Before 1.0 a
 minor version may change behaviour; the changes say so.
 
+## 0.0.4
+
+Scan PC now spots a failing processor even when Windows logged no hardware
+error, scans can reach back up to a year, and memory can be tested without
+a restart. Data from 0.0.3 carries over.
+
+### New
+
+- A memory test in Tools, Hardware: every core fills part of the free
+  memory with patterns and reads them back, and any word that changed is
+  listed with the bits that flipped. It needs no restart, but memory
+  Windows keeps for itself stays out of reach, so MemTest86 still has the
+  last word. Results are kept in Reports, Checks, as Memory test.
+- Scan PC can read the last 30, 90, 180 or 365 days of records, so a PC
+  that was switched off for weeks still shows the crashes it had before.
+  The choice is kept for the next scan.
+- Agents can pass how many days to read to `scan_pc` and
+  `get_crash_evidence`, and read saved test results with the new
+  `list_check_results`. Tests themselves still start only from the window.
+
+### Improved
+
+- A degraded core or desktop memory often leaves no WHEA error, which made
+  the processor look clean. The scan now also reads each blue screen's
+  parameters: the processor rejecting Windows' own code as an illegal
+  instruction, the same instruction failing across restarts, many
+  different stop codes, and 13th or 14th gen Intel CPUs that keep crashing
+  on Intel's fixed microcode. Each has its own finding and counts for or
+  against the processor, memory and drivers.
+- The latest core test and memory test results count in the next scan.
+- Blue screens caused by illegal instructions no longer make one stop code
+  look like one bad driver.
+- The installer and the app's file details name Cn8001 as the publisher.
+
+### Fixed
+
+- Updating from Settings or the update prompt now shows the download's
+  progress instead of nothing.
+
 ## 0.0.3
 
 Graphics temperature, fan and power for every vendor, and fixes for two
