@@ -19,14 +19,20 @@ happen and you confirm it; every change then goes into a git-style change
 log, with revert where the change can be undone. It runs elevated, and on
 first start shows the terms and the licence to accept before anything else.
 
-- **Issues**: Scan PC reads 30 days of stop errors (WER 1001), unexpected
-  restarts (Kernel-Power 41), WHEA errors with their APIC IDs, display
-  driver resets (4101), application and service failures, disk and NTFS
-  errors, firmware throttling, microcode, tuning drivers (XTU, NTIOLib,
-  WinRing0...) and devices without drivers. Findings have a severity and a
-  confidence. On an unstable PC it weighs each suspect (CPU, memory, storage,
-  heat, power, drivers, software) with the evidence for and against, and
-  says "unmeasured" where Windows cannot see, rather than "fine". Every scan
+- **Issues**: Scan PC reads 30, 90, 180 or 365 days of stop errors (WER
+  1001), unexpected restarts (Kernel-Power 41), WHEA errors with their APIC
+  IDs, display driver resets (4101), application and service failures, disk
+  and NTFS errors, firmware throttling, microcode, tuning drivers (XTU,
+  NTIOLib, WinRing0...) and devices without drivers. Findings have a severity
+  and a confidence. On an unstable PC it weighs each suspect (CPU, memory,
+  storage, heat, power, drivers, software) with the evidence for and against,
+  and says "unmeasured" where Windows cannot see, rather than "fine". A
+  degraded core or non-ECC RAM often logs no WHEA error, so it also reads the
+  blue screens' parameters: illegal-instruction exceptions (0xC000001D) in
+  Windows' own code, the same instruction failing across reboots (its page
+  offset survives the boot-time relocation), how varied the stop codes are,
+  13th/14th gen Intel still crashing on fixed microcode, and the latest core
+  and memory test results. Every scan
   is saved as a report (the last 30 are kept) and findings new since the
   previous scan are marked. A finding marked resolved stays out of the way
   until an event newer than the mark turns up, then shows as "came back".
@@ -49,6 +55,10 @@ first start shows the terms and the licence to accept before anything else.
     from `CPUID`, so a WHEA "APIC 32" shows as LP 8, P-core 4.
   - Core test: runs deterministic SHA-256 and floating-point rounds on one
     pinned core at a time and compares results by majority vote.
+  - Memory test: every core fills up to 90% of the free memory with solid,
+    checkerboard, own-address and random patterns, reads them back, then
+    inverts the random pattern in place (moving inversions). No restart, but
+    memory Windows keeps is out of reach, so MemTest86 still has the last word.
   - Sensors: NVIDIA through `nvml.dll`; CPU temperatures and voltages from
     HWiNFO's shared memory (`HWiNFO_SENS_SM2`) when HWiNFO runs with Shared
     Memory Support. There is no driver of its own, so without HWiNFO the CPU
@@ -83,12 +93,13 @@ first start shows the terms and the licence to accept before anything else.
   restart.
 - **MCP**: `reforgepulse.exe mcp` is a read-only MCP server over stdio,
   running unelevated. The MCP button registers it with Claude Code, Codex or
-  OpenCode. Agents can scan and read; changes stay in the window.
+  OpenCode. Agents can scan (with a `days` window) and read saved test
+  results; changes and stress tests stay in the window.
 
-Long work (scans, cleanup, checks, the core test) runs as tasks in the
-status bar, at most four at a time, each cancellable. Reads that touch the
-hardware directly (CPUID pinned to each processor, per-core counters, GPU
-sensors, the core test) run in a `reforgepulse.exe probe` child process: if
+Long work (scans, cleanup, checks, the core and memory tests) runs as tasks
+in the status bar, at most four at a time, each cancellable. Reads that touch
+the hardware directly (CPUID pinned to each processor, per-core counters, GPU
+sensors, the core and memory tests) run in a `reforgepulse.exe probe` child process: if
 one of them crashes, the child is restarted and the window stays open.
 
 ## Install
@@ -146,6 +157,7 @@ internal/
   diagnosis    rules: evidence to findings and suspects
   cleanup      safe deletion in known locations
   coretest     the per-core stress test
+  memtest      the in-app memory test
   recorder     session recording and leak detection
   store        the SQLite database, its schema and the import of older files
   journal      the change log
