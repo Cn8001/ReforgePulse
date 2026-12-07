@@ -75,6 +75,45 @@ func TestEvaluate_FixedMicrocodeAndLaptopsAreQuiet(t *testing.T) {
 	}
 }
 
+func TestEvaluate_SeesACPUFaultWithoutWHEA(t *testing.T) {
+	// Arrange
+	in := noWHEAPC()
+
+	// Act
+	got := Evaluate(in)
+
+	// Assert
+	f := find(got, "instruction-faults")
+	if f == nil || f.Severity != domain.High || !strings.Contains(f.Summary, "page offset 0x979") || len(f.Evidence) != 6 {
+		t.Fatalf("instruction-faults = %+v", f)
+	}
+	d := find(got, "intel-vmin-damage")
+	if d == nil || d.Confidence != domain.Likely || d.Action == nil {
+		t.Fatalf("intel-vmin-damage = %+v", d)
+	}
+	if b := find(got, "bugchecks"); b == nil || !strings.Contains(b.Title, "in 180 days") || !strings.Contains(b.Summary, "one unstable part") {
+		t.Fatalf("bugchecks = %+v", b)
+	}
+	if find(got, "intel-vmin") != nil {
+		t.Fatal("fixed microcode was flagged as needing the fix")
+	}
+}
+
+func TestEvaluate_OneIllegalInstructionIsNotAPattern(t *testing.T) {
+	// Arrange
+	in := Input{Crashes: domain.CrashEvidence{Bugchecks: []domain.CrashEvent{
+		{Detail: "0x3B", Params: []string{"0xC000001D", "0xFFFFF80531EAB979", "0x0", "0x0"}},
+	}}}
+
+	// Act
+	got := Evaluate(in)
+
+	// Assert
+	if find(got, "instruction-faults") != nil {
+		t.Fatal("a single illegal instruction became a finding")
+	}
+}
+
 func TestEvaluate_SeverityOrderAndRestartWording(t *testing.T) {
 	// Arrange
 	in := Input{

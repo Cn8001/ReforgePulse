@@ -34,6 +34,7 @@ import (
 	"github.com/cn8001/reforgepulse/internal/inspect/system"
 	"github.com/cn8001/reforgepulse/internal/journal"
 	"github.com/cn8001/reforgepulse/internal/mcp"
+	"github.com/cn8001/reforgepulse/internal/memtest"
 	"github.com/cn8001/reforgepulse/internal/platform/windows"
 	"github.com/cn8001/reforgepulse/internal/probe"
 	"github.com/cn8001/reforgepulse/internal/recorder"
@@ -150,7 +151,7 @@ func newBackend(host windows.System, dataDir string, notify tasks.Notifier, hw h
 	progs := programs.New(host)
 	left := leftovers.New(leftovers.Deps{Machine: host, Startup: host, Processes: procs, Files: host})
 	scan := app.NewScanService(app.ScanDeps{
-		Hardware: host, Sensors: hw.Sensors, Devices: host, Overview: overview, Live: overview, Crashes: crashes.New(host), Startup: startupApps, Processes: procs, Runner: runner,
+		Hardware: host, Sensors: hw.Sensors, Devices: host, Overview: overview, Live: overview, Crashes: crashes.New(host), Checks: checks, Startup: startupApps, Processes: procs, Runner: runner,
 		Reports: reportStore, Resolved: resolved,
 	})
 	b := &backend{
@@ -171,7 +172,7 @@ func newBackend(host windows.System, dataDir string, notify tasks.Notifier, hw h
 			Dir: host.DumpDir(), Symbols: filepath.Join(dataDir, "symbols"), Debugger: host, Names: diagnosis.BugcheckNames,
 		}), runner, analyses),
 		HW: app.NewHardwareService(app.HardwareDeps{
-			Facts: host, Cores: hw.Cores, Loads: hw.Loads, Tester: hw.Tester, Runner: runner, Saved: checks, Now: time.Now,
+			Facts: host, Cores: hw.Cores, Loads: hw.Loads, Tester: hw.Tester, Memory: hw.Memory, Runner: runner, Saved: checks, Now: time.Now,
 		}),
 		Old: app.NewOldFilesService(app.LeftoverDeps{
 			What:   "old downloads",
@@ -249,7 +250,7 @@ func (b *backend) services() []application.Service {
 func (b *backend) tools() []mcp.Tool {
 	return mcp.Tools(mcp.Deps{System: b.overview, Live: b.overview, Processes: b.procs, Startup: b.startup,
 		Programs: b.programs, Leftovers: b.left, Scanner: b.Scan, Power: b.CPUCap,
-		Hardware: hwInfo{b.host, b.hw.Cores}, Devices: b.host, History: b.journal})
+		Hardware: hwInfo{b.host, b.hw.Cores}, Devices: b.host, History: b.journal, Checks: b.Checks})
 }
 
 // Close releases what the backend holds open.
@@ -284,6 +285,7 @@ type hardwareReads struct {
 	Loads   app.CoreLoads
 	Sensors app.SensorReader
 	Tester  app.CoreTester
+	Memory  app.MemTester
 	Icons   app.IconSource
 	Close   func()
 }
@@ -313,6 +315,7 @@ func localHardware(host windows.System) hardwareReads {
 	return hardwareReads{
 		Cores: coreMap, Loads: cpus, Sensors: sensors, Icons: localIcons{host},
 		Tester: coretest.New(coretest.Deps{CPUs: cpus, WHEA: coreMap.WHEAByAPIC}),
+		Memory: memtest.New(memtest.Deps{Memory: host.Memory}),
 		Close:  func() { cpus.Close(); sensors.Close() },
 	}
 }
@@ -324,5 +327,5 @@ func probeHardware(exe string, logw io.Writer, logger *slog.Logger) hardwareRead
 		logger.Warn("hardware probe ended", "error", err)
 	})
 	r := probe.NewRemote(c)
-	return hardwareReads{Cores: r, Loads: r, Sensors: r, Tester: r, Icons: r, Close: c.Close}
+	return hardwareReads{Cores: r, Loads: r, Sensors: r, Tester: r, Memory: r, Icons: r, Close: c.Close}
 }

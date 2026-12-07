@@ -24,12 +24,13 @@ type Input struct {
 	Startup   []domain.StartupApp
 	Processes []domain.Process
 	Devices   []platform.ProblemDevice
+	Checks    []domain.CheckResult // saved test results from the same window, such as the core and memory tests
 }
 
 type rule func(Input) []domain.Finding
 
 var rules = []rule{
-	restarts, bugchecks, whea, intelVmin, gpuResets, diskErrors, appCrashes, serviceFailures,
+	restarts, bugchecks, whea, instructionFaults, intelVmin, intelVminDamage, gpuResets, diskErrors, appCrashes, serviceFailures,
 	tuningTools, memoryPressure, lowDisk, heavyStartup, hungApps, problemDevices, notElevated,
 }
 
@@ -76,7 +77,7 @@ func restarts(in Input) []domain.Finding {
 	}
 	return []domain.Finding{{
 		Rule: "unexpected-restarts", Severity: sev, Confidence: domain.Confirmed,
-		Title:        fmt.Sprintf("Windows restarted unexpectedly %d times in 30 days", n),
+		Title:        fmt.Sprintf("Windows restarted unexpectedly %d times in %s", n, window(in)),
 		Summary:      fmt.Sprintf("%d of them recorded a blue screen code. The others lost power or froze without one, which points away from software.", with),
 		Evidence:     times("Kernel-Power 41", in.Crashes.Restarts),
 		Latest:       newest(in.Crashes.Restarts, ""),
@@ -103,7 +104,7 @@ func bugchecks(in Input) []domain.Finding {
 	sort.Strings(codes)
 	f := domain.Finding{
 		Rule: "bugchecks", Severity: domain.High, Confidence: domain.Confirmed,
-		Title:    fmt.Sprintf("%d blue screens in 30 days", len(in.Crashes.Bugchecks)),
+		Title:    fmt.Sprintf("%d blue screens in %s", len(in.Crashes.Bugchecks), window(in)),
 		Summary:  "Codes: " + strings.Join(codes, ", ") + ".",
 		Evidence: append(times("WER 1001", in.Crashes.Bugchecks), in.Crashes.Minidumps...),
 		Latest:   newest(in.Crashes.Bugchecks, ""),
@@ -113,7 +114,77 @@ func bugchecks(in Input) []domain.Finding {
 	if counts["0x124"] > 0 || counts["0x101"] > 0 {
 		f.Summary += " WHEA_UNCORRECTABLE_ERROR and CLOCK_WATCHDOG_TIMEOUT are raised by the processor itself."
 	}
+	if p := patternOf(in.Crashes.Bugchecks); p.varied() {
+		f.Summary += fmt.Sprintf(" %d different codes is more than one bad driver explains: it fits one unstable part, even with no hardware errors logged.", p.Distinct)
+	}
 	return []domain.Finding{f}
+}
+
+// window names the span the scan read, "30 days" unless chosen otherwise.
+func window(in Input) string {
+	if in.Crashes.Days <= 0 {
+		return "30 days"
+	}
+	if in.Crashes.Days == 1 {
+		return "1 day"
+	}
+	return fmt.Sprintf("%d days", in.Crashes.Days)
+}
+
+// instructionFaults reads what WHEA misses: blue screens whose parameters
+// show the processor rejecting valid code.
+func instructionFaults(in Input) []domain.Finding {
+	p := patternOf(in.Crashes.Bugchecks)
+	if p.Illegal < 2 {
+		return nil
+	}
+	f := domain.Finding{
+		Rule: "instruction-faults", Severity: domain.High, Confidence: domain.Likely,
+		Title: fmt.Sprintf("The processor rejected valid instructions %d times", p.Illegal),
+		Summary: fmt.Sprintf("%d blue screens were raised because the processor called an instruction in Windows' own code illegal (0xC000001D). "+
+			"That code runs on every other PC, so the usual cause is a processor that decodes it wrong, which leaves no hardware error in the log.", p.Illegal),
+		Latest:       newest(in.Crashes.Bugchecks, ""),
+		Alternatives: "Memory that corrupts code after it is loaded can do the same, but it lands at random places. A driver that ships a deliberately invalid instruction would crash every PC it runs on.",
+		Action:       &domain.Action{Label: "Cap CPU frequency to test this", Kind: "cpu-cap"},
+	}
+	if s, ok := p.illegalSpot(); ok {
+		f.Summary += fmt.Sprintf(" The same instruction (page offset 0x%03X) failed %d times across restarts, while its address changed with every boot: "+
+			"one instruction a core keeps getting wrong, not memory failing at random.", s.Offset, s.N)
+	}
+	for _, b := range in.Crashes.Bugchecks {
+		if addr, illegal := faultAddress(b); illegal {
+			f.Evidence = append(f.Evidence, fmt.Sprintf("%s · %s illegal instruction at 0x%X", b.Time.Local().Format("2006-01-02 15:04"), b.Detail, addr))
+		}
+	}
+	return []domain.Finding{f}
+}
+
+// intelVminDamage covers the case intelVmin cannot: the microcode is fixed
+// and the PC still crashes. The fix stops the voltage from doing more harm;
+// a core it already harmed stays harmed.
+func intelVminDamage(in Input) []domain.Finding {
+	m := in.Crashes.Microcode
+	n := len(in.Crashes.Bugchecks)
+	if !desktopRaptorLake.MatchString(in.Overview.CPUModel) || m < fixedMicrocode || n < 3 {
+		return nil
+	}
+	p := patternOf(in.Crashes.Bugchecks)
+	conf := domain.Possible
+	if p.Illegal >= 2 || p.varied() {
+		conf = domain.Likely
+	}
+	return []domain.Finding{{
+		Rule: "intel-vmin-damage", Severity: domain.High, Confidence: conf,
+		Title: "Crashes continue on Intel's fixed microcode",
+		Summary: fmt.Sprintf("%s runs microcode 0x%X, which stops Intel's Vmin Shift Instability from doing further harm but cannot undo harm already done. "+
+			"%d blue screens in %s on it suggest a core that already degraded. Confirm with the core test and a frequency cap; "+
+			"Intel replaces affected 13th and 14th gen CPUs under its extended warranty.", in.Overview.CPUModel, m, n, window(in)),
+		Evidence: []string{in.Overview.CPUModel, fmt.Sprintf("microcode 0x%X ≥ 0x%X", m, fixedMicrocode),
+			fmt.Sprintf("%d blue screens, %d different codes, %d illegal-instruction exceptions", n, p.Distinct, p.Illegal)},
+		Latest:       newest(in.Crashes.Bugchecks, ""),
+		Alternatives: "If the BIOS was updated after these crashes, they may predate the fix: scan again in a few weeks. Memory, an overclock or XMP profile, or power delivery can also crash this CPU.",
+		Action:       &domain.Action{Label: "Cap CPU frequency", Kind: "cpu-cap"},
+	}}
 }
 
 func whea(in Input) []domain.Finding {

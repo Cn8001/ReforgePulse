@@ -32,16 +32,17 @@ func Suspects(in Input) []domain.Suspect {
 		codes[b.Detail]++
 	}
 	first := firstCrash(c)
+	p := patternOf(c.Bugchecks)
 	return []domain.Suspect{
-		cpuSuspect(in, codes), memorySuspect(in, codes), storageSuspect(in), heatSuspect(in),
-		powerSuspect(in), driverSuspect(in, codes, first), softwareSuspect(in, codes, first),
+		cpuSuspect(in, codes, p), memorySuspect(in, codes, p), storageSuspect(in), heatSuspect(in),
+		powerSuspect(in), driverSuspect(in, codes, p, first), softwareSuspect(in, codes, p, first),
 	}
 }
 
-func cpuSuspect(in Input, codes map[string]int) domain.Suspect {
+func cpuSuspect(in Input, codes map[string]int, p stopPattern) domain.Suspect {
 	s := domain.Suspect{Area: "cpu", Title: "Processor",
 		Checks: []string{"Cap the CPU frequency a few hundred MHz lower for a week and see whether crashes stop",
-			"Update the BIOS and load its defaults, removing any overclock or undervolt"}}
+			"Run the core test on every core", "Update the BIOS and load its defaults, removing any overclock or undervolt"}}
 	var mca int
 	for _, e := range in.Crashes.WHEA {
 		if strings.HasPrefix(e.Detail, "APIC ") {
@@ -51,28 +52,70 @@ func cpuSuspect(in Input, codes map[string]int) domain.Suspect {
 	if mca > 0 {
 		s.For = append(s.For, fmt.Sprintf("%d machine-check errors reported by processor cores", mca))
 	}
-	if n := codes["0x124"] + codes["0x101"]; n > 0 {
-		s.For = append(s.For, fmt.Sprintf("%d blue screens the processor raises itself (0x124, 0x101)", n))
+	hw := codes["0x124"] + codes["0x101"]
+	if hw > 0 {
+		s.For = append(s.For, fmt.Sprintf("%d blue screens the processor raises itself (0x124, 0x101)", hw))
 	}
-	if desktopRaptorLake.MatchString(in.Overview.CPUModel) {
-		if m := in.Crashes.Microcode; m != 0 && m < fixedMicrocode {
+	if p.Illegal > 0 {
+		s.For = append(s.For, fmt.Sprintf("%d blue screens where the processor called Windows' own code illegal (0xC000001D)", p.Illegal))
+	}
+	spot, sameSpot := p.illegalSpot()
+	if sameSpot {
+		s.For = append(s.For, fmt.Sprintf("the same instruction failed as illegal %d times across restarts (page offset 0x%03X)", spot.N, spot.Offset))
+	}
+	if p.varied() {
+		s.For = append(s.For, fmt.Sprintf("%d different stop codes across %d blue screens: one unstable part, not one driver", p.Distinct, p.Total))
+	}
+	if n := codes["0x20001"]; n > 0 {
+		s.For = append(s.For, fmt.Sprintf("%d HYPERVISOR_ERROR blue screens: the hypervisor is often the first to trip on a processor fault", n))
+	}
+	raptor := desktopRaptorLake.MatchString(in.Overview.CPUModel)
+	if m := in.Crashes.Microcode; raptor && m != 0 {
+		switch {
+		case m < fixedMicrocode:
 			s.For = append(s.For, fmt.Sprintf("13th/14th gen Intel on microcode 0x%X, before Intel's 0x12B fix", m))
-		} else if m != 0 {
+		case p.Total >= 3:
+			s.For = append(s.For, fmt.Sprintf("13th/14th gen Intel still crashing on microcode 0x%X: the fix stops new damage, it does not undo old damage", m))
+		default:
 			s.Against = append(s.Against, fmt.Sprintf("microcode 0x%X already has Intel's stability fix", m))
 		}
 	}
-	if mca == 0 && codes["0x124"]+codes["0x101"] == 0 {
-		s.Against = append(s.Against, "no processor machine-check errors")
+	tested := false
+	if t, ok := latestCheck(in.Checks, "coretest"); ok {
+		tested = t.ExitCode != 0
+		if tested {
+			s.For = append(s.For, "the core test found processors returning wrong results or logging hardware errors")
+		} else {
+			s.Against = append(s.Against, "the core test passed (a short run misses faults that need heat or hours)")
+		}
 	}
-	return verdict(s, mca >= 3 || codes["0x124"]+codes["0x101"] > 0)
+	if mca == 0 && hw == 0 {
+		s.Against = append(s.Against, "no processor machine-check errors, though a degraded core often logs none")
+	}
+	return verdict(s, mca >= 3 || hw > 0 || p.Illegal >= 2 || tested)
 }
 
-func memorySuspect(in Input, codes map[string]int) domain.Suspect {
+func memorySuspect(in Input, codes map[string]int, p stopPattern) domain.Suspect {
 	s := domain.Suspect{Area: "memory", Title: "Memory (RAM)",
-		Checks: []string{"Run Windows Memory Diagnostic (extended) or MemTest86 overnight",
+		Checks: []string{"Run the memory test, then MemTest86 from USB overnight for the memory Windows keeps",
 			"Turn XMP/EXPO off, or test one stick or one pair at a time"}}
 	if n := codes["0x1A"] + codes["0x50"] + codes["0x4E"]; n > 0 {
 		s.For = append(s.For, fmt.Sprintf("%d memory-management blue screens (0x1A, 0x50, 0x4E); drivers can cause these too", n))
+	}
+	if p.varied() {
+		s.For = append(s.For, fmt.Sprintf("%d different stop codes across %d blue screens: one unstable part, not one driver", p.Distinct, p.Total))
+	}
+	if sp, ok := p.illegalSpot(); ok {
+		s.Against = append(s.Against, fmt.Sprintf("one instruction failed %d times across restarts; memory faults land at random places", sp.N))
+	}
+	ramBad := false
+	if t, ok := latestCheck(in.Checks, "ramtest"); ok {
+		ramBad = t.ExitCode != 0
+		if ramBad {
+			s.For = append(s.For, "the memory test found words that read back wrong")
+		} else {
+			s.Against = append(s.Against, "the memory test passed on the memory it could reach")
+		}
 	}
 	var bad, good int
 	for _, t := range in.Crashes.MemoryTests {
@@ -106,7 +149,7 @@ func memorySuspect(in Input, codes map[string]int) domain.Suspect {
 	if len(parts) > 1 {
 		s.For = append(s.For, "sticks of different models are mixed")
 	}
-	return verdict(s, bad > 0)
+	return verdict(s, bad > 0 || ramBad)
 }
 
 func storageSuspect(in Input) domain.Suspect {
@@ -219,15 +262,23 @@ func powerSuspect(in Input) domain.Suspect {
 	return verdict(s, silent >= 3)
 }
 
-func driverSuspect(in Input, codes map[string]int, first time.Time) domain.Suspect {
+func driverSuspect(in Input, codes map[string]int, p stopPattern, first time.Time) domain.Suspect {
 	s := domain.Suspect{Area: "drivers", Title: "Drivers",
 		Checks: []string{"Roll back or reinstall the drivers installed just before the crashes began",
 			"Open the newest minidump in WinDbg (!analyze -v) to see the module in charge"}}
 	if n := len(in.Crashes.GPUResets); n > 0 {
 		s.For = append(s.For, fmt.Sprintf("the graphics driver reset %d times", n))
 	}
+	// Illegal-instruction faults share 0x3B with driver bugs but are the
+	// processor's, so they must not make one code look like one driver.
+	byCode := map[string]int{}
+	for _, b := range in.Crashes.Bugchecks {
+		if _, illegal := faultAddress(b); !illegal {
+			byCode[b.Detail]++
+		}
+	}
 	total, top, topCode := 0, 0, ""
-	for code, n := range codes {
+	for code, n := range byCode {
 		total += n
 		if n > top {
 			top, topCode = n, code
@@ -238,13 +289,19 @@ func driverSuspect(in Input, codes map[string]int, first time.Time) domain.Suspe
 	} else if total >= 3 && len(codes) >= 3 {
 		s.Against = append(s.Against, fmt.Sprintf("%d different blue screen codes, which fits unstable hardware better than one driver", len(codes)))
 	}
+	if sp, ok := p.codeSpot(); ok {
+		s.For = append(s.For, fmt.Sprintf("%d blue screens at the same instruction (page offset 0x%03X): one piece of code failing the same way, as a driver bug does", sp.N, sp.Offset))
+	}
+	if p.Illegal >= 2 {
+		s.Against = append(s.Against, "illegal-instruction faults in Windows' own code point at the processor rather than a driver")
+	}
 	if near := before(in.Crashes.DriverInstalls, first, 3*24*time.Hour); len(near) > 0 {
 		s.For = append(s.For, "drivers installed in the 3 days before the first crash: "+strings.Join(near, "; "))
 	}
 	return verdict(s, len(s.For) >= 2)
 }
 
-func softwareSuspect(in Input, codes map[string]int, first time.Time) domain.Suspect {
+func softwareSuspect(in Input, codes map[string]int, p stopPattern, first time.Time) domain.Suspect {
 	s := domain.Suspect{Area: "software", Title: "Software and Windows",
 		Checks: []string{"Uninstall tuning and RGB tools while testing", "Check Windows' system files (sfc /verifyonly, DISM /ScanHealth)"}}
 	if len(in.Crashes.Tuning) > 0 {
@@ -259,6 +316,9 @@ func softwareSuspect(in Input, codes map[string]int, first time.Time) domain.Sus
 	}
 	if near := before(realUpdates(in.Crashes.Updates), first, 3*24*time.Hour); len(near) > 0 {
 		s.For = append(s.For, "Windows updates installed in the 3 days before the first crash: "+strings.Join(near, "; "))
+	}
+	if p.Illegal >= 2 || p.varied() {
+		s.Against = append(s.Against, "the blue screens' codes and parameters fit unstable hardware better than software")
 	}
 	return verdict(s, len(s.For) >= 2)
 }

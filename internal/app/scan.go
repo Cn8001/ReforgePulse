@@ -13,8 +13,16 @@ import (
 	"github.com/cn8001/reforgepulse/internal/tasks"
 )
 
+// CrashCollector reads the last days days of Windows' records; 0 means its
+// default.
 type CrashCollector interface {
-	Collect(ctx context.Context) (domain.CrashEvidence, error)
+	Collect(ctx context.Context, days int) (domain.CrashEvidence, error)
+}
+
+// CheckLister reads saved test results, so a scan weighs the core and
+// memory tests the user already ran.
+type CheckLister interface {
+	All(ctx context.Context) ([]domain.CheckResult, error)
 }
 
 type HardwareReader interface {
@@ -51,6 +59,7 @@ type ScanDeps struct {
 	Overview  OverviewReader
 	Live      LiveReader
 	Crashes   CrashCollector
+	Checks    CheckLister
 	Startup   StartupLister
 	Processes ProcessLister
 	Runner    TaskRunner
@@ -69,7 +78,9 @@ type ScanService struct {
 
 func NewScanService(d ScanDeps) *ScanService { return &ScanService{d: d} }
 
-func (s *ScanService) Scan(ctx context.Context) (domain.ScanResult, error) {
+// Scan reads the last days days of records, 30 when days is 0. A PC that
+// was switched off for weeks needs more to reach its crashes.
+func (s *ScanService) Scan(ctx context.Context, days int) (domain.ScanResult, error) {
 	var res domain.ScanResult
 	err := s.d.Runner.Do(ctx, "Scanning PC", func(ctx context.Context, report tasks.Report) error {
 		var in diagnosis.Input
@@ -81,9 +92,10 @@ func (s *ScanService) Scan(ctx context.Context) (domain.ScanResult, error) {
 		report(0.25, "load")
 		in.Live, _ = s.d.Live.Live(ctx) // missing load only drops the load rules
 		report(0.4, "event logs")
-		if in.Crashes, err = s.d.Crashes.Collect(ctx); err != nil {
+		if in.Crashes, err = s.d.Crashes.Collect(ctx, days); err != nil {
 			return err
 		}
+		in.Checks = s.recentChecks(ctx, in.Crashes.Since)
 		report(0.65, "memory and drives")
 		in.Hardware, _ = s.d.Hardware.HardwareFacts(ctx) // missing facts leave those areas unmeasured
 		in.Sensors = s.d.Sensors.Sensors(ctx)
@@ -92,7 +104,7 @@ func (s *ScanService) Scan(ctx context.Context) (domain.ScanResult, error) {
 		in.Startup, _ = s.d.Startup.List(ctx)
 		report(0.9, "processes")
 		in.Processes, _ = s.d.Processes.List(ctx)
-		res = domain.ScanResult{At: time.Now(), Findings: diagnosis.Evaluate(in), Suspects: diagnosis.Suspects(in), Elevated: in.Overview.Elevated}
+		res = domain.ScanResult{At: time.Now(), Days: in.Crashes.Days, Findings: diagnosis.Evaluate(in), Suspects: diagnosis.Suspects(in), Elevated: in.Overview.Elevated}
 		return nil
 	})
 	if err != nil {
@@ -233,9 +245,28 @@ func (s *ScanService) withStatus(ctx context.Context, r domain.ScanResult) (doma
 	return r, nil
 }
 
+// recentChecks are the saved tests from the scanned window. Without them
+// the tests simply do not count, so a failed read is no reason to stop.
+func (s *ScanService) recentChecks(ctx context.Context, since time.Time) []domain.CheckResult {
+	if s.d.Checks == nil {
+		return nil
+	}
+	all, err := s.d.Checks.All(ctx)
+	if err != nil {
+		return nil
+	}
+	var out []domain.CheckResult
+	for _, c := range all {
+		if !c.At.Before(since) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 // Evidence returns the raw crash evidence for the expert view.
-func (s *ScanService) Evidence(ctx context.Context) (domain.CrashEvidence, error) {
-	ev, err := s.d.Crashes.Collect(ctx)
+func (s *ScanService) Evidence(ctx context.Context, days int) (domain.CrashEvidence, error) {
+	ev, err := s.d.Crashes.Collect(ctx, days)
 	if err != nil {
 		return ev, fmt.Errorf("read crash evidence: %w", err)
 	}

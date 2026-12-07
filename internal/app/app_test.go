@@ -302,7 +302,18 @@ func TestLeftoverService_RefusesUnscannedPaths(t *testing.T) {
 
 type fakeCrashes struct{ ev domain.CrashEvidence }
 
-func (f fakeCrashes) Collect(context.Context) (domain.CrashEvidence, error) { return f.ev, nil }
+func (f fakeCrashes) Collect(_ context.Context, days int) (domain.CrashEvidence, error) {
+	if days == 0 {
+		days = 30
+	}
+	ev := f.ev
+	ev.Days = days
+	return ev, nil
+}
+
+type fakeCheckList []domain.CheckResult
+
+func (f fakeCheckList) All(context.Context) ([]domain.CheckResult, error) { return f, nil }
 
 type fakeStartupList []domain.StartupApp
 
@@ -388,7 +399,7 @@ func TestScanService_SavesReportsAndAppliesResolutions(t *testing.T) {
 	s := NewScanService(deps)
 
 	// Act
-	res, err := s.Scan(ctx)
+	res, err := s.Scan(ctx, 0)
 	resolveErr := s.Resolve(ctx, "unexpected-restarts", "restarts")
 	restarted := NewScanService(deps)
 	last, lastErr := restarted.Last(ctx)
@@ -412,6 +423,35 @@ func TestScanService_SavesReportsAndAppliesResolutions(t *testing.T) {
 	}
 }
 
+func TestScanService_ReadsTheChosenDaysAndOnlyTestsFromThem(t *testing.T) {
+	// Arrange
+	since := time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC)
+	s := NewScanService(ScanDeps{
+		Hardware: fakeHardware{}, Sensors: fakeHardware{}, Devices: fakeHardware{},
+		Overview: fakeReader{o: domain.Overview{Elevated: true}}, Live: fakeReader{},
+		Crashes: fakeCrashes{ev: domain.CrashEvidence{Since: since, Restarts: []domain.CrashEvent{{}}}},
+		Checks: fakeCheckList{
+			{Name: "ramtest", At: since.AddDate(0, 0, -1), ExitCode: 1}, // older than the window
+			{Name: "ramtest", At: since.AddDate(0, 0, 1), ExitCode: 0},
+		},
+		Startup: fakeStartupList{}, Processes: fakeLister{},
+		Runner: tasks.New(1, func(tasks.Status) {}), Reports: &memReports{}, Resolved: memResolved{},
+	})
+
+	// Act
+	res, err := s.Scan(context.Background(), 180)
+
+	// Assert
+	if err != nil || res.Days != 180 {
+		t.Fatalf("scan = %+v, %v", res, err)
+	}
+	for _, sp := range res.Suspects {
+		if sp.Area == "memory" && sp.Verdict == "strong" {
+			t.Fatalf("a failed memory test from before the window counted: %+v", sp)
+		}
+	}
+}
+
 func TestScanService_DeletingTheLatestReportFallsBackToTheOneBefore(t *testing.T) {
 	// Arrange
 	ctx := context.Background()
@@ -422,8 +462,8 @@ func TestScanService_DeletingTheLatestReportFallsBackToTheOneBefore(t *testing.T
 		Crashes: fakeCrashes{}, Startup: fakeStartupList{}, Processes: fakeLister{},
 		Runner: tasks.New(1, func(tasks.Status) {}), Reports: store, Resolved: memResolved{},
 	})
-	first, _ := s.Scan(ctx)
-	second, _ := s.Scan(ctx)
+	first, _ := s.Scan(ctx, 0)
+	second, _ := s.Scan(ctx, 0)
 
 	// Act
 	err := s.DeleteReport(ctx, second.ID)
@@ -769,6 +809,27 @@ func TestCoreTestSummary_NamesOnlyTheProcessorsWorthALook(t *testing.T) {
 		t.Fatalf("bad run: %d\n%s", badCode, badText)
 	}
 	if goodCode != 0 || !strings.Contains(goodText, "Every processor gave the same results") {
+		t.Fatalf("good run: %d\n%s", goodCode, goodText)
+	}
+}
+
+func TestMemoryTestSummary_FailsOnAnyWrongWord(t *testing.T) {
+	// Arrange
+	bad := domain.MemoryTest{Bytes: 8 << 30, TotalPhys: 64 << 30, Passes: 2, Errors: 3,
+		Patterns: []domain.MemoryPattern{{Name: "Solid zeros"}, {Name: "Random", Errors: 3}},
+		First:    []domain.MemoryError{{Offset: 0x1F40, Want: "0x0", Got: "0x8"}}}
+	good := domain.MemoryTest{Bytes: 8 << 30, TotalPhys: 64 << 30, Passes: 2}
+
+	// Act
+	badText, badCode := memoryTestSummary(bad)
+	goodText, goodCode := memoryTestSummary(good)
+
+	// Assert
+	if badCode != 1 || !strings.Contains(badText, "3 words read back wrong") || !strings.Contains(badText, "Random: 3.") ||
+		strings.Contains(badText, "Solid zeros") || !strings.Contains(badText, "offset 0x1F40") {
+		t.Fatalf("bad run: %d\n%s", badCode, badText)
+	}
+	if goodCode != 0 || !strings.Contains(goodText, "8.0 GB of 64.0 GB") || !strings.Contains(goodText, "was not tested") {
 		t.Fatalf("good run: %d\n%s", goodCode, goodText)
 	}
 }

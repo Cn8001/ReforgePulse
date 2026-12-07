@@ -24,6 +24,13 @@ type Deps struct {
 	Hardware  HardwareInfo
 	Devices   app.DeviceReader
 	History   app.ChangeLog
+	Checks    CheckReader
+}
+
+// CheckReader lists test results already saved; agents read them, they
+// never start a test, since a stress test can crash an unstable PC.
+type CheckReader interface {
+	Results(ctx context.Context) ([]domain.CheckResult, error)
 }
 
 type HardwareInfo interface {
@@ -36,8 +43,8 @@ type PowerReader interface {
 }
 
 type Scanner interface {
-	Scan(ctx context.Context) (domain.ScanResult, error)
-	Evidence(ctx context.Context) (domain.CrashEvidence, error)
+	Scan(ctx context.Context, days int) (domain.ScanResult, error)
+	Evidence(ctx context.Context, days int) (domain.CrashEvidence, error)
 	Reports(ctx context.Context) ([]domain.ReportSummary, error)
 	Report(ctx context.Context, id string) (domain.ScanResult, error)
 }
@@ -48,16 +55,28 @@ type ProgramLister interface {
 
 var noArgs = json.RawMessage(`{"type":"object","properties":{}}`)
 
+// daysArgs lets an agent reach further back than 30 days, for a PC that was
+// switched off for weeks and crashed before that.
+var daysArgs = json.RawMessage(`{"type":"object","properties":{"days":{"type":"integer","minimum":1,"maximum":365,` +
+	`"description":"How many days of Windows records to read, default 30. Use more when the PC was off for a while."}}}`)
+
+func days(args json.RawMessage) int {
+	var a struct{ Days int }
+	_ = json.Unmarshal(args, &a) // no arguments means the default
+	return a.Days
+}
+
 func Tools(d Deps) []Tool {
 	return []Tool{
 		{
 			Name: "scan_pc",
 			Description: "Runs ReforgePulse's full read-only scan and returns findings: crashes, blue screens, WHEA hardware errors, " +
 				"Intel microcode, disk errors, app and service failures, memory pressure, full drives and heavy startup. " +
-				"Each finding has severity, confidence, evidence and other explanations the evidence allows.",
-			Schema: noArgs,
-			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
-				return d.Scanner.Scan(ctx)
+				"Each finding has severity, confidence, evidence and other explanations the evidence allows. " +
+				"It also reads the blue screens' parameters, so a processor fault shows even when Windows logged no WHEA error.",
+			Schema: daysArgs,
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				return d.Scanner.Scan(ctx, days(args))
 			},
 		},
 		{
@@ -84,10 +103,20 @@ func Tools(d Deps) []Tool {
 		},
 		{
 			Name:        "get_crash_evidence",
-			Description: "The raw crash evidence of the last 30 days: blue screen codes, unexpected restarts, WHEA errors with APIC IDs, GPU driver resets, app crashes and hangs, disk errors, failed services, minidumps, microcode and tuning drivers.",
-			Schema:      noArgs,
+			Description: "The raw crash evidence of the last 30 days, or as many as asked: blue screen codes with their four parameters, unexpected restarts, WHEA errors with APIC IDs, GPU driver resets, app crashes and hangs, disk errors, failed services, minidumps, microcode and tuning drivers.",
+			Schema:      daysArgs,
+			Call: func(ctx context.Context, args json.RawMessage) (any, error) {
+				return d.Scanner.Evidence(ctx, days(args))
+			},
+		},
+		{
+			Name: "list_check_results",
+			Description: "Test results already saved, newest first: the core test (coretest), the in-app memory test (ramtest), " +
+				"system files (sfc), Windows image (dism), system drive (chkdsk) and Windows Memory Diagnostic verdicts from the event log (memtest-...). " +
+				"Exit code 0 is a pass. Only the user starts tests, from the window.",
+			Schema: noArgs,
 			Call: func(ctx context.Context, _ json.RawMessage) (any, error) {
-				return d.Scanner.Evidence(ctx)
+				return d.Checks.Results(ctx)
 			},
 		},
 		{

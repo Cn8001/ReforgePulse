@@ -4,7 +4,7 @@ import { computed, onMounted, ref } from 'vue'
 import FindingCard from './FindingCard.vue'
 import Icon from './Icon.vue'
 import SuspectList from './SuspectList.vue'
-import { active, estimate, loadLastScan, loadReports, openReport, reports, runScan, scan, scanError, scanning, severityTone, viewed } from '../lib/scan'
+import { active, dayChoices, daysOf, estimate, loadLastScan, loadReports, openReport, reports, runScan, scan, scanDays, scanError, scanning, severityTone, viewed } from '../lib/scan'
 import { since, when } from '../lib/format'
 
 const emit = defineEmits<{ open: [page: string, arg?: string] }>()
@@ -28,7 +28,7 @@ const counts = computed(() => {
 function summary(): string {
   if (counts.value.length) return `Found ${counts.value.join(', ')}.`
   if (resolved.value.length) return 'Everything found is marked resolved.'
-  return 'Nothing in the last 30 days of records needs attention.'
+  return `Nothing in the last ${daysOf(shown.value)} days of records needs attention.`
 }
 
 async function pick(id: string) {
@@ -62,11 +62,19 @@ function act(kind: string, arg?: string) {
           <h1 class="heading">Issues</h1>
           <p class="mt-1 text-muted">
             <template v-if="shown">Scanned {{ since(shown.at) }}. {{ summary() }}</template>
-            <template v-else>Crashes, hardware errors and slowdowns from the last 30 days of Windows records.</template>
+            <template v-else>Crashes, hardware errors and slowdowns from the last {{ scanDays }} days of Windows records.</template>
           </p>
         </div>
-        <button class="btn-primary h-9 px-5" :disabled="scanning" @click="runScan">{{ scanning ? 'Scanning…' : scan ? 'Scan again' : 'Scan PC' }}</button>
+        <div class="flex items-center gap-2">
+          <label class="flex items-center gap-2 text-muted">Read the last
+            <select v-model.number="scanDays" class="field h-9" :disabled="scanning" aria-label="How many days of records to read">
+              <option v-for="d in dayChoices" :key="d" :value="d">{{ d }} days</option>
+            </select>
+          </label>
+          <button class="btn-primary h-9 px-5" :disabled="scanning" @click="runScan">{{ scanning ? 'Scanning…' : scan ? 'Scan again' : 'Scan PC' }}</button>
+        </div>
       </header>
+      <p v-if="scanDays === 30 && current.length < 3" class="mt-2 text-xs text-muted">If the PC was switched off for weeks, read further back: its crashes may be older than 30 days.</p>
     </template>
 
     <p v-if="scanError" class="notice border-bad/40 bg-bad/10 text-bad">{{ scanError }}</p>

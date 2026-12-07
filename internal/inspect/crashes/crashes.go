@@ -17,9 +17,12 @@ import (
 	"github.com/cn8001/reforgepulse/internal/platform"
 )
 
+// DefaultDays is how far back a scan reads when nobody chose. A PC switched
+// off for weeks needs longer: its crashes are older than that.
 const (
-	window   = 30 * 24 * time.Hour
-	maxEvent = 200
+	DefaultDays = 30
+	MaxDays     = 365
+	maxEvent    = 1000 // per source, so a year of corrected WHEA errors cannot crowd a scan out
 )
 
 // tuning matches drivers of overclocking, monitoring and RGB tools that
@@ -33,11 +36,18 @@ type Inspector struct {
 
 func New(m platform.Machine) *Inspector { return &Inspector{m: m, now: time.Now} }
 
-// Collect reads the last 30 days. A source that fails is left empty and
-// the first such error is kept, so the rest still counts.
-func (in *Inspector) Collect(ctx context.Context) (domain.CrashEvidence, error) {
-	since := in.now().Add(-window)
-	ev := domain.CrashEvidence{Since: since}
+// Collect reads the last days days, DefaultDays when days is 0. A source
+// that fails is left empty and the first such error is kept, so the rest
+// still counts.
+func (in *Inspector) Collect(ctx context.Context, days int) (domain.CrashEvidence, error) {
+	if days == 0 {
+		days = DefaultDays
+	}
+	if days < 1 || days > MaxDays {
+		return domain.CrashEvidence{}, fmt.Errorf("%d days is outside 1 to %d", days, MaxDays)
+	}
+	since := in.now().AddDate(0, 0, -days)
+	ev := domain.CrashEvidence{Since: since, Days: days}
 	var errs []error
 	read := func(provider string, ids []uint32, detail func(platform.Event) string) []domain.CrashEvent {
 		return in.read(ctx, "System", provider, ids, since, detail, &errs)
@@ -45,10 +55,10 @@ func (in *Inspector) Collect(ctx context.Context) (domain.CrashEvidence, error) 
 	readApp := func(provider string, ids []uint32, detail func(platform.Event) string) []domain.CrashEvent {
 		return in.read(ctx, "Application", provider, ids, since, detail, &errs)
 	}
-	ev.Bugchecks = read("Microsoft-Windows-WER-SystemErrorReporting", []uint32{1001}, func(e platform.Event) string {
-		code, _, _ := strings.Cut(e.Data["param1"], " ")
-		return hexCode(code, 16)
-	})
+	ev.Bugchecks = in.events(ctx, "System", "Microsoft-Windows-WER-SystemErrorReporting", []uint32{1001}, since, func(e platform.Event) domain.CrashEvent {
+		code, rest, _ := strings.Cut(e.Data["param1"], " ")
+		return domain.CrashEvent{Time: e.Time, ID: e.ID, Detail: hexCode(code, 16), Params: bugcheckParams(rest)}
+	}, &errs)
 	ev.Restarts = read("Microsoft-Windows-Kernel-Power", []uint32{41}, func(e platform.Event) string {
 		if b := e.Data["PowerButtonTimestamp"]; b != "" && b != "0" {
 			return "power button" // someone held it down, so the restart says nothing about the PC
@@ -118,13 +128,38 @@ func (in *Inspector) Collect(ctx context.Context) (domain.CrashEvidence, error) 
 
 func (in *Inspector) read(ctx context.Context, channel, provider string, ids []uint32, since time.Time,
 	detail func(platform.Event) string, errs *[]error) []domain.CrashEvent {
+	return in.events(ctx, channel, provider, ids, since, func(e platform.Event) domain.CrashEvent {
+		return domain.CrashEvent{Time: e.Time, ID: e.ID, Detail: detail(e)}
+	}, errs)
+}
+
+func (in *Inspector) events(ctx context.Context, channel, provider string, ids []uint32, since time.Time,
+	reduce func(platform.Event) domain.CrashEvent, errs *[]error) []domain.CrashEvent {
 	events, err := in.m.Events(ctx, channel, provider, ids, since, maxEvent)
 	if err != nil {
 		*errs = append(*errs, err)
 	}
 	out := make([]domain.CrashEvent, 0, len(events))
 	for _, e := range events {
-		out = append(out, domain.CrashEvent{Time: e.Time, ID: e.ID, Detail: detail(e)})
+		out = append(out, reduce(e))
+	}
+	return out
+}
+
+// bugcheckParams reads "(0x00000000c000001d, 0xfffff8050d93b979, ...)", the
+// part of WER 1001's param1 after the code, into normalised hex.
+func bugcheckParams(s string) []string {
+	s = strings.Trim(strings.TrimSpace(s), "()")
+	if s == "" {
+		return nil
+	}
+	var out []string
+	for _, p := range strings.Split(s, ",") {
+		n, err := strconv.ParseUint(strings.TrimPrefix(strings.ToLower(strings.TrimSpace(p)), "0x"), 16, 64)
+		if err != nil {
+			return nil // a half-read list would shift every parameter's meaning
+		}
+		out = append(out, fmt.Sprintf("0x%X", n))
 	}
 	return out
 }

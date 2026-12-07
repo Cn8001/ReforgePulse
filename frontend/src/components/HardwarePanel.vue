@@ -2,9 +2,9 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import Icon from './Icon.vue'
 import ConfirmDialog from './ConfirmDialog.vue'
-import { Cores, Loads, TestCores } from '../../bindings/github.com/cn8001/reforgepulse/internal/app/hardwareservice'
+import { Cores, Loads, TestCores, TestMemory } from '../../bindings/github.com/cn8001/reforgepulse/internal/app/hardwareservice'
 import { facts, loadFacts } from '../lib/hardware'
-import type { CoreInfo, CoreTest } from '../../bindings/github.com/cn8001/reforgepulse/internal/domain/models'
+import type { CoreInfo, CoreTest, MemoryTest } from '../../bindings/github.com/cn8001/reforgepulse/internal/domain/models'
 import type { CoreLoad } from '../../bindings/github.com/cn8001/reforgepulse/internal/platform/models'
 import { formatBytes } from '../lib/format'
 
@@ -66,6 +66,26 @@ async function test() {
   }
 }
 
+// Memory test: how much of the free memory, how many passes, then the result.
+const memPercent = ref(75)
+const memPasses = ref(3)
+const memConfirm = ref(false)
+const memTesting = ref(false)
+const memResult = ref<MemoryTest | null>(null)
+
+async function testMemory() {
+  memConfirm.value = false
+  memTesting.value = true
+  memResult.value = null
+  try {
+    memResult.value = await TestMemory(memPercent.value, memPasses.value)
+  } catch (e) {
+    error.value = String(e)
+  } finally {
+    memTesting.value = false
+  }
+}
+
 const loadTone = (l?: CoreLoad) => (!l ? 'var(--hover)' : l.load > 85 ? 'var(--bad)' : l.load > 50 ? 'var(--warn)' : 'var(--accent)')
 </script>
 
@@ -118,6 +138,35 @@ const loadTone = (l?: CoreLoad) => (!l ? 'var(--hover)' : l.load > 85 ? 'var(--b
           <td>{{ m.RatedMHz }} MT/s</td><td :class="m.ConfiguredMHz > m.RatedMHz && 'text-warn'">{{ m.ConfiguredMHz }} MT/s</td>
         </tr>
       </table>
+      <footer class="flex flex-wrap items-center gap-3 border-t border-line px-4 py-3">
+        <div class="min-w-0 flex-1">
+          <p>Memory test</p>
+          <p class="text-xs text-muted">Every core writes patterns into free memory at once and reads them back. No restart, but memory Windows keeps for itself is not reached; MemTest86 from USB covers that.</p>
+        </div>
+        <label class="flex items-center gap-2 text-muted">Free memory
+          <select v-model.number="memPercent" class="field" :disabled="memTesting">
+            <option :value="25">25%</option><option :value="50">50%</option><option :value="75">75%</option><option :value="90">90%</option>
+          </select></label>
+        <label class="flex items-center gap-2 text-muted">Passes
+          <input v-model.number="memPasses" type="number" min="1" max="20" class="field w-16" :disabled="memTesting" /></label>
+        <button class="btn-primary" :disabled="memTesting || memPasses < 1 || memPasses > 20" @click="memConfirm = true">{{ memTesting ? 'Testing…' : 'Run memory test' }}</button>
+      </footer>
+      <div v-if="memResult" class="border-t border-line px-4 py-3">
+        <p class="mb-2 text-xs text-muted">Saved under Reports, Checks, as Memory test. The next scan weighs it.</p>
+        <p :class="memResult.errors ? 'text-bad' : ''">
+          <template v-if="memResult.errors">{{ memResult.errors }} words read back wrong. Faulty memory, an unstable XMP/EXPO profile or the processor's memory controller can cause this.</template>
+          <template v-else>Every word read back as written.</template>
+          Tested {{ formatBytes(memResult.bytes) }} of {{ formatBytes(memResult.totalPhys) }}, {{ memResult.passes }} passes in {{ memResult.seconds }} seconds.
+        </p>
+        <table v-if="memResult.errors" class="mt-2 w-full text-[14px] tabular-nums">
+          <tr class="text-muted"><th class="py-1 text-left font-medium">Pattern</th><th class="text-left font-medium">Pass</th><th class="text-left font-medium">Offset</th>
+            <th class="text-left font-medium">Wrote</th><th class="text-left font-medium">Read</th><th class="text-left font-medium">Changed bits</th></tr>
+          <tr v-for="(f, i) in memResult.first ?? []" :key="i" class="border-t border-line/60">
+            <td class="py-1">{{ f.pattern }}</td><td>{{ f.pass }}</td><td class="font-mono text-xs">0x{{ f.offset.toString(16).toUpperCase() }}</td>
+            <td class="font-mono text-xs">{{ f.want }}</td><td class="font-mono text-xs">{{ f.got }}</td><td class="font-mono text-xs text-bad">{{ f.bits }}</td>
+          </tr>
+        </table>
+      </div>
     </article>
 
     <article class="panel">
@@ -178,6 +227,12 @@ const loadTone = (l?: CoreLoad) => (!l ? 'var(--hover)' : l.load > 85 ? 'var(--b
                    warning="If a core is unstable the PC may freeze or restart. Save your work first." @yes="test" @no="confirm = false">
       Each selected core runs at full load on its own, so it boosts as high as it can, which is where a degraded core makes mistakes.
       On an unstable PC this can freeze it or cause a blue screen, so save your work first. You can cancel from the status bar.
+    </ConfirmDialog>
+
+    <ConfirmDialog :open="memConfirm" :title="`Test ${memPercent}% of the free memory, ${memPasses} passes?`" confirm="Run memory test" danger
+                   warning="Other programs get little memory while it runs, and an unstable PC may freeze or restart. Save your work first." @yes="testMemory" @no="memConfirm = false">
+      Every core fills the memory with patterns and reads them back, which loads the memory controller as hard as a large build does.
+      Close what you can for a cleaner result. A clean run makes a RAM fault less likely but does not rule it out. You can cancel from the status bar.
     </ConfirmDialog>
   </div>
 </template>
